@@ -24,7 +24,7 @@ export function executableOnPath(name, current, env = process.env) {
 export function piLaunch(cli, args, env = process.env) {
   const command = executableOnPath('pi', cli, env);
   if (command !== cli && (!existsSync(cli) || realpathSync(command) !== realpathSync(cli))) return { command, args };
-  return { command: executableOnPath('node', process.execPath, env), args: [command, ...args] };
+  return { command: executableOnPath('node', process.execPath, env), args: [cli, ...args] };
 }
 
 /** Pi's package directory, found from its executable: an npm bin link or a Homebrew wrapper. */

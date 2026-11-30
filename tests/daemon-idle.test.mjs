@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import net from 'node:net';
 import { once } from 'node:events';
-import { chmod, mkdtemp, rm, mkdir, writeFile } from 'node:fs/promises';
-import { spawn } from 'node:child_process';
+import { chmod, mkdtemp, rm, mkdir, symlink, writeFile } from 'node:fs/promises';
+import { execFile, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -140,6 +141,51 @@ test('client retries a disconnected status but never replays uncertain delivery'
   t.after(async () => { await new Promise(resolve => server.close(resolve)); await rm(directory, { recursive: true, force: true }); });
   await assert.rejects(sendViaDaemon(paths, message, {}), { code: 'SERVER_CLOSED', uncertainDelivery: true });
   assert.equal(calls, 1);
+});
+
+test('the daemon starts Pi after its npm bin link is retargeted to a wrapper', async t => {
+  const directory = await mkdtemp('/tmp/pa-launch-');
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const url = relative => new URL(relative, import.meta.url).href;
+  const sessions = join(directory, 'sessions');
+  const cli = join(directory, 'cli.mjs');
+  const link = join(directory, 'pi');
+  const wrapper = join(directory, 'wrapper');
+  await mkdir(join(sessions, 'root'), { recursive: true });
+  await writeFile(join(sessions, 'root', 'recipient.jsonl'), JSON.stringify({
+    type: 'session', version: 3, id: 'recipient', cwd: directory, timestamp: new Date().toISOString(),
+  }) + '\n');
+  await writeFile(join(directory, 'package.json'), JSON.stringify({ name: '@earendil-works/pi-coding-agent' }));
+  await writeFile(cli, `
+    import { statePaths } from '${url('../src/roots/paths.mjs')}';
+    import { listen } from '${url('../src/roots/transport.mjs')}';
+    await listen(statePaths().session('recipient'), {
+      status: () => ({ id: 'recipient', cwd: ${JSON.stringify(directory)}, ready: true }),
+      accept: message => ({ accepted: true, messageId: message.id }),
+    });
+  `, { mode: 0o755 });
+  await writeFile(wrapper, `#!/bin/sh\nexec "${process.execPath}" "${cli}" "$@"\n`, { mode: 0o755 });
+  await symlink(cli, link);
+  await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import { symlink, unlink } from 'node:fs/promises';
+    import { statePaths } from '${url('../src/roots/paths.mjs')}';
+    import { request } from '${url('../src/roots/transport.mjs')}';
+    import { listHosts } from '${url('../src/host/client.mjs')}';
+    import { sendViaDaemon } from '${url('../src/daemon/client.mjs')}';
+    import { piLaunch } from '${url('../src/pi.mjs')}';
+    const paths = statePaths();
+    const launch = { ...piLaunch(${JSON.stringify(cli)}, []), env: process.env };
+    await unlink(${JSON.stringify(link)});
+    await symlink(${JSON.stringify(wrapper)}, ${JSON.stringify(link)});
+    try {
+      const receipt = await sendViaDaemon(paths, ${JSON.stringify(message)}, { sessionDir: ${JSON.stringify(sessions)}, launch });
+      assert.equal(receipt.accepted, true);
+    } finally {
+      for (const host of await listHosts(paths)) process.kill(host.pid, 'SIGTERM');
+      try { process.kill((await request(paths.daemon, { action: 'status' })).pid, 'SIGTERM'); } catch {}
+    }
+  `], { env: { ...process.env, PATH: `${directory}:${process.env.PATH}`, PI_AGENTS_STATE_DIR: join(directory, 'state') } });
 });
 
 test('the daemon starts an offline recipient in a host, exits idle and restarts on demand', async t => {

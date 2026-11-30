@@ -26,7 +26,7 @@ test('launches keep matching PATH entries and recover after their old targets di
   assert.equal(executableOnPath('pi', join(next, 'cli.js'), env), join(next, 'cli.js'), 'do not switch an existing installation');
   rmSync(join(bin, 'pi'));
   symlinkSync(cli, join(bin, 'pi'));
-  assert.deepEqual(piLaunch(cli, [], env), { command: process.execPath, args: [join(bin, 'pi')] }, 'an npm link keeps the current Node when PATH names another one');
+  assert.deepEqual(piLaunch(cli, [], env), { command: process.execPath, args: [cli] }, 'an npm link keeps the current Node when PATH names another one');
   for (const [name, target] of [['node', 'node'], ['pi', 'wrapper']]) {
     rmSync(join(bin, name));
     symlinkSync(join(next, target), join(bin, name));
