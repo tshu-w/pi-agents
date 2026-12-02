@@ -54,14 +54,13 @@ interface Settings extends Limits {
 	extensions: string[];
 }
 
-/** Reads the "pi-agents" section of the global settings.json. */
 export function readSettings(agentDir: string): Settings {
 	let section: Record<string, unknown> = {};
 	try {
 		const document = JSON.parse(readFileSync(path.join(agentDir, "settings.json"), "utf8")) as Record<string, unknown>;
 		const value = document["pi-agents"];
 		if (value && typeof value === "object") section = value as Record<string, unknown>;
-	} catch { /* missing settings use the defaults */ }
+	} catch {}
 	const settings: Settings = { ...DEFAULT_LIMITS, extensions: [] };
 	const { maxConcurrent = DEFAULT_LIMITS.maxConcurrent, maxOutstanding = DEFAULT_LIMITS.maxOutstanding, extensions = [] } = section;
 	const positive = (value: unknown): value is number => typeof value === "number" && Number.isInteger(value) && value >= 1;
@@ -80,7 +79,6 @@ export function readSettings(agentDir: string): Settings {
 }
 
 const MIN_PI_VERSION = "1.2.0";
-/** How long a root process may take to clean up on exit before it is killed. */
 const EXIT_GRACE_MS = 30_000;
 
 function olderThan(version: string, minimum: string): boolean {
@@ -107,9 +105,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	const roots = createRootRuntime(pi, {
 		receive: async (message) => {
 			const delivery = message.deliverAs ?? "followUp";
-			// The user's message from the workbench arrives as if typed in Pi's editor.
 			if (message.user) return pi.sendUserMessage(message.body, { deliverAs: delivery === "steer" ? "steer" : "followUp" });
-			// The header names the sender by a short ID unique among the roots this root sees.
 			rememberRoots((await roots.roots()).map((root) => root.id));
 			if (!node) return;
 			const ids = visibleIds(node.scopeId, true);
@@ -159,7 +155,6 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			busy: () => !ctx.isIdle(),
 			extensionsBusy: () => {
 				const query = { busy: false };
-				// Query this Session's extensions without recursing into the whole tree.
 				queryingBusy = true;
 				try { pi.events.emit("session:busy", query); }
 				finally { queryingBusy = false; }
@@ -192,7 +187,6 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		panel.start(current);
 	});
 
-	// The user's input ends what stopping a turn started (§2.2).
 	pi.on("input", () => {
 		if (node) node.stopped = false;
 	});

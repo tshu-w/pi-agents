@@ -1,15 +1,9 @@
-/**
- * Patches of Pi internals that RPC clients of a root Session need: each Session's `AgentSession`, prompts admitted
- * one at a time, and the terminal's UI shared with the clients. Relies on private members of `AgentSession` and
- * `ExtensionRunner`; check them when Pi is updated.
- */
 import { ExtensionEditorComponent, type AgentSession, type ExtensionRunner } from "@earendil-works/pi-coding-agent";
 import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
 import type { RpcChannel } from "./rpc.ts";
 
 type Patchable = Record<PropertyKey, any>;
 
-/** The host Pi runs in, as dialogs see it. */
 export interface DialogHost {
 	attached(): boolean;
 	onChange(listener: () => void): () => void;
@@ -20,34 +14,26 @@ export interface Job {
 	channel: RpcChannel;
 	prompts: { message: string; images?: unknown[] }[];
 	stopped: boolean;
-	/** The job's prompts being admitted. */
 	admitting: number;
-	/** Resolves once the job's turns end. */
 	ended: Promise<void>;
 	end(): void;
 }
 
-/** How one Session admits prompts. */
 export interface Lane {
-	/** Prompts being admitted, until each starts, queues, or fails. */
 	admitting: number;
 	changed: Set<() => void>;
-	/** The job whose turns are running; until they end, no other prompt starts a turn. */
 	holder?: Job;
-	/** Runs that wait for the holder to end. */
 	deferred: number;
 	waiting: Job[];
 	draining: boolean;
 }
 
-// Shared across extension reloads: the prototypes are patched once.
 const shared: {
 	patched: boolean;
 	sessions: WeakMap<object, AgentSession>;
 	forwards: WeakMap<object, (record: object) => void>;
 	lanes: WeakMap<object, Lane>;
 	host?: DialogHost;
-	/** Admits a prompt of `job`'s; prompts made while it runs, as by extensions, are part of the job. */
 	admit?: (session: AgentSession, job: Job, text: string, options: Patchable) => Promise<void>;
 } = (globalThis as Patchable)[Symbol.for("pi-agents.rpc")] ??= { patched: false, sessions: new WeakMap(), forwards: new WeakMap(), lanes: new WeakMap() };
 
@@ -125,17 +111,14 @@ function sharedUI(ui: Patchable, manager: object): Patchable {
 	};
 }
 
-/** The `AgentSession` of the Session `manager` holds. */
 export function agentSession(manager: object): AgentSession | undefined {
 	return shared.sessions.get(manager);
 }
 
-/** Makes dialogs follow `host`, which the root Session reports to. */
 export function setDialogHost(host: DialogHost): void {
 	shared.host = host;
 }
 
-/** Keeps each Session's `AgentSession`, and shares the terminal's UI with RPC clients. */
 export function installRpcPatches(Session: typeof AgentSession, Runner: typeof ExtensionRunner): void {
 	if (shared.patched) return;
 	shared.patched = true;
@@ -189,7 +172,6 @@ export function installRpcPatches(Session: typeof AgentSession, Runner: typeof E
 		if (store?.session === this && store.active) return admit(this, { session: this, active: true, job: store.job }, text, options);
 		const current = lane(this);
 		if (store?.session === this && store.job && store.job === current.holder) return shared.admit!(this, store.job, text, options ?? {});
-		// Between a job's turns, a prompt that would start a turn waits until they end, letting later prompts in.
 		const blocked = () => current.holder && !this.isStreaming;
 		for (;;) {
 			while (blocked()) await current.holder!.ended;
@@ -235,11 +217,9 @@ export function installRpcPatches(Session: typeof AgentSession, Runner: typeof E
 	const startRun = session._startRun;
 	session._startRun = async function (this: Patchable, trigger: Patchable, onStarted?: () => void) {
 		if (!heldByOtherJob(this)) return startRun.call(this, trigger, onStarted);
-		// Another job may take the Session before this continues.
 		do await waitForJob(this); while (heldByOtherJob(this));
 		if (this._isEmittingAgentSettled) return void this._deferredSettledActions.push(() => this._startRun(trigger, onStarted));
 		if (this.isStreaming) {
-			// Queued as Pi queues input while it streams, without preparing another run.
 			if (trigger.messageType === "custom") this.agent.followUp(trigger.message);
 			else void this._queueFollowUp(trigger.prompt, trigger.images);
 			return void onStarted?.();
@@ -253,12 +233,10 @@ export function installRpcPatches(Session: typeof AgentSession, Runner: typeof E
 	};
 }
 
-/** Admits a prompt of `job`'s; prompts made while it runs, as by extensions, are part of the job. */
 export function admit(session: AgentSession, job: Job, text: string, options: Patchable): Promise<void> {
 	return shared.admit!(session, job, text, options);
 }
 
-/** Sends the UI records of the Session `manager` holds to `forward`, or to no one without it. */
 export function forwardUI(manager: object, forward?: (record: object) => void): void {
 	if (forward) shared.forwards.set(manager, forward);
 	else shared.forwards.delete(manager);

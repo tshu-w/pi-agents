@@ -5,10 +5,6 @@ import { isLocked } from './locks.mjs';
 import { markedFiles } from '../daemon/sessions.mjs';
 import { request } from './transport.mjs';
 
-/**
- * Root Agents on disk with their state: `running` or `idle` when their runtime answers,
- * `running` when another runtime holds the Session without answering, `idle` otherwise.
- */
 export async function rootSnapshot(paths, sessionDir, { signal, current } = {}) {
   let sockets;
   try { sockets = (await readdir(paths.runtime)).filter(name => /^s-[a-f0-9]{24}\.sock$/.test(name)); }
@@ -26,7 +22,6 @@ export async function rootSnapshot(paths, sessionDir, { signal, current } = {}) 
     }
   }
   if (current) online.set(current.id, current);
-  // Online roots report their own metadata; skip reparsing their growing Session files.
   const skip = new Set(await Promise.all([...online.values()].map(root => realPath(root.sessionFile))));
   const records = await discoverRoots(sessionDir, { extraFiles: await markedFiles(paths), skip, signal });
   const roots = [];

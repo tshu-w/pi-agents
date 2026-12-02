@@ -11,7 +11,6 @@ export const CODEMODE_TOOL_NAME = "codemode";
 
 let loaded: Promise<Codemode> | undefined;
 
-/** Imports a package from Pi's own dependencies rather than the copy Pi aliases for extensions. */
 function importPiDependency(name: string) {
 	const dirs = createRequire(join(getPackageDir(), "package.json")).resolve.paths(name) ?? [];
 	const entry = dirs.map((dir) => join(dir, name, "dist/index.js")).find(existsSync);
@@ -25,7 +24,6 @@ export function loadCodemode(): Promise<Codemode> {
 	return loaded;
 }
 
-/** Where Pi's executor starts codemode workers from. */
 export interface PiWorkerSource {
 	getQuickJSWasmPath(): string;
 	getCodemodeWorkerSpecifier(): string | URL | undefined;
@@ -41,10 +39,8 @@ export function loadPiWorkerSource(): Promise<PiWorkerSource> {
 
 /** Parts of Pi's `codemode` tool that its package entry does not export. */
 export interface PiCodemode {
-	/** Pi's `codemode` tool definition; `program` reuses its `prepareLoadout` and `reachesTools`. */
 	createCodemodeToolDefinition(options: Record<string, unknown>): ToolDefinition & { reachesTools: (input: { code: unknown }) => "all" | string[] };
 	createCodemodeDescription(tools: unknown[], options?: Record<string, unknown>): string;
-	/** The `codemode` parameter schema, by which the MCP extension recognizes the tool. */
 	codemodeSchema: unknown;
 	executeCodemode(
 		toolCallId: string,
@@ -54,13 +50,11 @@ export interface PiCodemode {
 		ctx: ExtensionToolContext,
 		options: Record<string, unknown>,
 	): Promise<AgentToolResult<unknown> & { isError?: boolean }>;
-	/** Renders a script result: its nested calls, then its output without the header. */
 	renderResult(result: unknown, options: unknown, theme: unknown, context: unknown): unknown;
 }
 
 let internals: Promise<PiCodemode> | undefined;
 
-/** Loads those parts from Pi's `dist/` by path, so Programs match Pi's script API. */
 export function loadPiCodemode(): Promise<PiCodemode> {
 	internals ??= (async () => {
 		const dist = join(getPackageDir(), "dist");

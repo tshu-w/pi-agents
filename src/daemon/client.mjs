@@ -12,7 +12,6 @@ import { request } from '../roots/transport.mjs';
 const RETRY = ['SERVER_CLOSED', 'CONNECTION_CLOSED', 'ECONNRESET', 'INVALID_FRAME'];
 
 /**
- * Waits until the daemon answers, starting it when none runs.
  * @param {ReturnType<typeof import('../roots/paths.mjs').statePaths>} paths
  * @param {{ sessionDir: string, signal?: AbortSignal }} options
  */
@@ -50,7 +49,6 @@ export async function ensureDaemon(paths, { sessionDir, signal }) {
         return await request(paths.daemon, { action: 'status' }, { signal, timeoutMs: 1000 });
       } catch (failure) {
         if (!['ENOENT', 'ECONNREFUSED', ...RETRY].includes(failure.code)) throw failure;
-        // Another daemon holds the lock; it answers once its socket is up.
         if (child.exitCode === 0) break;
       }
       await delay(50, undefined, { signal });
@@ -58,7 +56,6 @@ export async function ensureDaemon(paths, { sessionDir, signal }) {
   }
 }
 
-// Longer than the daemon takes, so that its own error arrives first.
 export async function sendViaDaemon(paths, message, { sessionDir, launch, signal, timeoutMs = SEND_TIMEOUT_MS + 5000 }) {
   const deadline = AbortSignal.timeout(timeoutMs);
   const stop = signal ? AbortSignal.any([signal, deadline]) : deadline;
@@ -68,7 +65,6 @@ export async function sendViaDaemon(paths, message, { sessionDir, launch, signal
       try {
         return await request(paths.daemon, { action: 'deliver', message, launch }, { signal: stop, timeoutMs });
       } catch (error) {
-        // Replay only when the transport guarantees the handler was not invoked.
         if (error.uncertainDelivery || !((!error.remote && ['ENOENT', 'ECONNREFUSED'].includes(error.code))
           || (error.code === 'SERVER_CLOSED' && error.uncertainDelivery === false))) throw error;
         await delay(50, undefined, { signal: stop });

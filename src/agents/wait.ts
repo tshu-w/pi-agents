@@ -1,13 +1,10 @@
-/** Waiting for owned Agents or Programs to end, with the notifications a wait holds until it ends. */
 import type { Notice, NotifiedResult } from "./registry.ts";
 
 // Pi does not report steers queued by extensions, so a wait checks the queue this often.
 const STEER_POLL_MS = 250;
 
-/** How a wait ended: what it waited for ended, its timeout expired, another message ended it, or it had nothing to wait for. */
 export type WaitEnd = "completed" | "timedOut" | "interrupted" | "nothing";
 
-/** The text `wait` returns, naming what it still waits for as `still` does. */
 export function waitText(end: WaitEnd, still: string): string {
 	if (end === "nothing") return "Nothing to wait for.";
 	if (end === "completed") return "Wait completed.";
@@ -25,7 +22,6 @@ export function deferred(): Deferred {
 	return { promise, resolve };
 }
 
-/** Resolves when `change` resolves, `ms` pass, or `signal` aborts. */
 async function waitForChange(change: Promise<void>, ms: number, signal?: AbortSignal): Promise<void> {
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let onAbort: (() => void) | undefined;
@@ -44,12 +40,10 @@ async function waitForChange(change: Promise<void>, ms: number, signal?: AbortSi
 	}
 }
 
-/** Whether `work` settles by `deadline`; a rejection passes through. */
 export async function settlesBy(work: Promise<unknown>, deadline: number): Promise<boolean> {
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	try {
 		const settled = work.then(() => true);
-		// A rejection after the deadline has no one to report to.
 		settled.catch(() => {});
 		return await Promise.race([
 			settled,
@@ -60,30 +54,25 @@ export async function settlesBy(work: Promise<unknown>, deadline: number): Promi
 	}
 }
 
-/** A notification a wait holds; every wait for its Agent or Program holds it, and the first to end delivers it. */
 interface HeldNotice {
 	text: string;
 	result: NotifiedResult;
 	images?: NonNullable<Notice["images"]>;
 	delivered?: boolean;
-	/** Called once a wait has delivered it. */
 	settle?: () => void;
 }
 
-/** A wait in progress: the IDs of the Agents or Programs it waits for, and their notifications it holds. */
 export interface Held {
 	ids: Set<string>;
 	notices: HeldNotice[];
 }
 
-/** Has the waits in progress for `id` hold a notification; returns whether any does. */
 export function hold(waits: Held[], id: string, notice: HeldNotice): boolean {
 	const holding = waits.filter(({ ids }) => ids.has(id));
 	for (const wait of holding) wait.notices.push(notice);
 	return holding.length > 0;
 }
 
-/** The notifications a wait holds that no other wait has delivered, as one notification, or undefined if none. */
 function release(wait: Held): { text: string; notice: Notice; settles: Array<() => void> } | undefined {
 	const notices = wait.notices.filter(({ delivered }) => !delivered);
 	if (notices.length === 0) return undefined;
@@ -96,22 +85,13 @@ function release(wait: Held): { text: string; notice: Notice; settles: Array<() 
 	};
 }
 
-/** The Agents or Programs of one caller that its waits wait for. */
 export interface Waitable {
-	/** The waits in progress, which hold the notifications of what they wait for. */
 	waits: Held[];
-	/** Resolves when what the waits wait for may have changed. */
 	change(): Promise<void>;
-	/** Whether the caller is going offline, so a wait that ends delivers nothing. */
 	closing(): boolean;
-	/** Delivers a notification; returns false when it was not delivered. */
 	notify(text: string, notice: Notice): boolean | void;
 }
 
-/**
- * Waits until `pending` lists nothing `ids` names, the timeout expires, or `steered` reports a steer, and returns how
- * it ended with what `pending` lists then. The notifications of `ids` are held until it ends, then delivered as one.
- */
 export async function waitFor<T>(
 	waitable: Waitable,
 	ids: string[],

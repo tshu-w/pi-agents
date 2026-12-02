@@ -2,8 +2,6 @@ function fault(code, message, uncertainDelivery = false) {
   return Object.assign(new Error(message), { code, uncertainDelivery });
 }
 
-// Bound the wait even when an injected operation ignores its signal. Aborting
-// this signal stops observation/retries, not work already accepted by a Session.
 function bounded(run, { signal, timeoutMs }, interruption) {
   return new Promise((resolve, reject) => {
     const controller = new AbortController();
@@ -39,10 +37,8 @@ function validateAck(value, message) {
   return value;
 }
 
-// A running Session acknowledges at once; waking one first starts Pi, which loads the Session and its extensions.
 const ACK_TIMEOUT_MS = 10000;
 const WAKE_TIMEOUT_MS = 60000;
-/** How long a send may take: a delivery, a wake, and the delivery after it. */
 export const SEND_TIMEOUT_MS = 2 * ACK_TIMEOUT_MS + WAKE_TIMEOUT_MS;
 
 export function createRouter({ deliverToSession, wake }) {
@@ -52,8 +48,6 @@ export function createRouter({ deliverToSession, wake }) {
     let shared = waking.get(recipient);
     if (!shared) {
       shared = { controller: new AbortController(), waiters: 0, settled: false };
-      // Register waiters before invoking wake, which may itself cancel a caller.
-      // Each caller bounds its own wait; all waiters own the launch lifetime.
       shared.pending = bounded(options => Promise.resolve().then(() => {
         options.signal.throwIfAborted();
         return wake(recipient, { ...options, launch });

@@ -9,7 +9,6 @@ const DELIVERIES = ["followUp", "steer", "write"];
 
 export interface ProgramScope {
 	host: ProgramAgentHost;
-	/** Aborts unfinished inputs and takes the Agents offline; work not stopped within the timeout is abandoned, and this throws. */
 	close(): Promise<void>;
 }
 
@@ -79,7 +78,6 @@ export function programScope(
 			const { record, timedOut } = await agents.request(agentId, text, delivery, sender(from, ids), schema, timeout === undefined ? undefined : timeout * 1000);
 			if (record.state === "completed") return schema === undefined ? record.result : record.value;
 			if (record.state === "failed") throw new Error(`Agent ${label(agent, agents.ids())} failed: ${record.result}`);
-			// An aborted input, timed out or not, shows as a cancelled call.
 			throw Object.assign(new Error(timedOut ? `Agent ${label(agent, agents.ids())} timed out after ${timeout} seconds.` : `Agent ${label(agent, agents.ids())} was aborted.`), { cancelled: true });
 		},
 		abort: async (agentId) => {

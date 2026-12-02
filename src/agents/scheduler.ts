@@ -1,4 +1,3 @@
-/** Execution slots and outstanding-input permits shared by the owned Agents of each root. */
 interface SuspendedOwner {
 	count: number;
 	resuming: boolean;

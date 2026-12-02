@@ -6,7 +6,6 @@ import { join } from 'node:path';
 const cache = new Map();
 const realPaths = new Map();
 
-/** A file's path with symlinks resolved, cached once found; a missing file keeps its path. */
 export async function realPath(file) {
   let real = realPaths.get(file);
   if (real === undefined) {
@@ -17,7 +16,6 @@ export async function realPath(file) {
   return real;
 }
 
-/** The first line of a message's text, for the workbench row. */
 function firstLine(content) {
   const text = typeof content === 'string' ? content
     : Array.isArray(content) ? content.filter(block => block?.type === 'text').map(block => block.text).join('\n') : '';
@@ -79,13 +77,11 @@ async function sessionFiles(sessionDir, extraFiles, signal) {
   let directories;
   try { directories = await readdir(sessionDir, { withFileTypes: true }); }
   catch (error) { if (error.code === 'ENOENT') directories = []; else throw error; }
-  // By real path, so that a file reached by several paths, as through a symlinked sessionDir, is read once.
   const files = new Map();
   const add = async file => { const real = await realPath(file); if (!files.has(real)) files.set(real, file); };
   for (const file of extraFiles) await add(file);
   for (const directory of directories) {
     signal?.throwIfAborted();
-    // A configured sessionDir holds roots directly, and child runtimes in subagents/.
     if (directory.isFile() && directory.name.endsWith('.jsonl')) await add(join(sessionDir, directory.name));
     if ((!directory.isDirectory() && !directory.isSymbolicLink()) || directory.name === 'subagents') continue;
     const path = join(sessionDir, directory.name);
@@ -101,10 +97,6 @@ async function sessionFiles(sessionDir, extraFiles, signal) {
   return files.values();
 }
 
-/**
- * Root Sessions in `sessionDir` and `extraFiles`; with `ids`, only those; without the files whose
- * `realPath` is in `skip`. A file Pi named `<timestamp>_<id>.jsonl` is skipped by its name; others are read for their ID.
- */
 export async function discoverRoots(sessionDir, { extraFiles = [], ids, skip, signal } = {}) {
   const roots = [];
   for (const file of await sessionFiles(sessionDir, extraFiles, signal)) {

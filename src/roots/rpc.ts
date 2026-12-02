@@ -1,8 +1,3 @@
-/**
- * `pd --mode rpc`, `-p`, and `--mode json` clients of a root Session: Pi's RPC commands on the
- * Session's own runtime, which an attached terminal uses too. Reads private members of `AgentSession`
- * here and patches them in rpc-patches.ts; check both when Pi is updated.
- */
 import { getPackageDir, SessionManager, type AgentSession, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
@@ -23,10 +18,6 @@ function textOf(content: unknown): string {
 	return (content as Patchable[]).filter((part) => part.type === "text" && typeof part.text === "string").map((part) => part.text).join("");
 }
 
-/**
- * Writes a new Session beside `manager`'s, as Pi's new Session, fork, and clone do, without moving this
- * Session's runtime to it: the branch up to `leafId`, or an empty Session without one.
- */
 function branch(manager: SessionManager, leafId: string | null, parentSession: string | undefined): string {
 	const copy = SessionManager.inMemory(manager.getCwd(), undefined, leafId ? [manager.getHeader()!, ...manager.getEntries()] : undefined);
 	if (leafId) copy.createBranchedSession(leafId);
@@ -38,10 +29,6 @@ function branch(manager: SessionManager, leafId: string | null, parentSession: s
 
 let toJsonEvent: ((event: unknown) => object) | undefined;
 
-/**
- * Resolves once `session` has no turn or compaction, and no prompt of `job`'s being admitted. Without `job`, no
- * prompt may be admitted, nor a run wait for the previous job to end; `claim` runs at that moment.
- */
 function whenSettled(session: Patchable, job: Job | undefined, claim?: () => void): Promise<void> {
 	const current = lane(session);
 	const settled = () => session.isIdle && !session._isEmittingAgentSettled && (job ? job.admitting === 0 : current.admitting === 0 && current.deferred === 0);
@@ -64,7 +51,6 @@ function whenSettled(session: Patchable, job: Job | undefined, claim?: () => voi
 	});
 }
 
-/** Runs the waiting jobs of `session` one at a time, each once the Session is settled. */
 async function drain(session: Patchable, current: Lane): Promise<void> {
 	if (current.draining) return;
 	current.draining = true;
@@ -79,12 +65,10 @@ async function drain(session: Patchable, current: Lane): Promise<void> {
 	}
 }
 
-/** Stops the run or compaction in progress; each run of a stopped job is aborted once it starts. */
 function stopTurn(session: Patchable): void {
 	if (session.isStreaming ? !session._agentRunAbortRequested : session.isCompacting) void session.abort().catch(() => undefined);
 }
 
-/** Runs `job`'s prompts back to back, sending it the Session's events until they end. */
 async function run(session: Patchable, job: Job): Promise<void> {
 	let error: string | undefined;
 	const unsubscribe = session.subscribe((event: unknown) => {
@@ -120,7 +104,6 @@ async function run(session: Patchable, job: Job): Promise<void> {
 	}
 }
 
-/** The RPC clients of one root Session. */
 export function createRpc() {
 	const clients = new Set<RpcChannel>();
 	const printers = new Set<RpcChannel>();
@@ -294,12 +277,10 @@ export function createRpc() {
 	}
 
 	return {
-		/** Loads the Pi module that turns events into RPC records. */
 		async prepare(): Promise<void> {
 			toJsonEvent ??= (await import(pathToFileURL(join(getPackageDir(), "dist/modes/json-event.js")).href)).toJsonEvent;
 		},
 
-		/** Connects a client to the Session `manager` holds; resolves to the Session's header. */
 		open(manager: ExtensionContext["sessionManager"], channel: RpcChannel): { header: unknown } {
 			const current = agentSession(manager);
 			if (!current) throw new Error("The Session is not ready.");
@@ -315,10 +296,6 @@ export function createRpc() {
 			return { header: manager.getHeader() };
 		},
 
-		/**
-		 * Connects a `-p` or `--mode json` client to the Session `manager` holds; resolves to the Session's header.
-		 * Its `run` command queues its prompts, and `stop` withdraws them or stops their turn.
-		 */
 		print(manager: ExtensionContext["sessionManager"], channel: RpcChannel): { header: unknown } {
 			const current = agentSession(manager) as Patchable | undefined;
 			if (!current) throw new Error("The Session is not ready.");

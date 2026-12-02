@@ -16,7 +16,6 @@ type ToolCallTheme = {
 	fg(color: "toolTitle" | "text", text: string): string;
 };
 
-/** A call in function-call form, like `agent(action="wait", target="w1")`. */
 export function formatToolCall(name: string, args: unknown, theme: ToolCallTheme): string {
 	const entries = Object.entries((args ?? {}) as Record<string, unknown>).filter(([, value]) => value !== undefined);
 	const fields = entries.map(([key, value]) => `${key}=${JSON.stringify(value) ?? String(value)}`).join(", ");
@@ -31,12 +30,10 @@ export function renderToolCall(name: string, args: unknown, theme: ToolCallTheme
 
 const RESULT_PREVIEW_LINES = 10;
 
-/** The notice below a collapsed preview: the number of hidden lines and the key that expands it. */
 export function moreLines(hidden: number, theme: { fg(color: "muted", text: string): string }): string {
 	return `${theme.fg("muted", `... (${hidden} more lines,`)} ${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`;
 }
 
-/** Per-row state of a timed call: when it started executing and when its result arrived. */
 export interface DurationState {
 	startedAt?: number;
 	endedAt?: number;
@@ -47,7 +44,6 @@ export function startDuration(state: DurationState, enabled: boolean, executionS
 	if (enabled && executionStarted && state.startedAt === undefined) state.startedAt = Date.now();
 }
 
-/** Durations as Pi shows them: `4.2s` below a minute, then `1m 30s` and `2h 3m 4s`. */
 export function formatDuration(ms: number): string {
 	const seconds = ms / 1000;
 	if (seconds < 60) return `${seconds.toFixed(1)}s`;
@@ -57,7 +53,6 @@ export function formatDuration(ms: number): string {
 	return `${Math.floor(minutes / 60)}h ${minutes % 60}m ${totalSeconds % 60}s`;
 }
 
-/** "Elapsed …" while the call runs, refreshed every second, then "Took …" from Pi's recorded `durationMs` when present. */
 function updateDuration(state: DurationState, isPartial: boolean, durationMs: number | undefined, invalidate: () => void): string | undefined {
 	if (state.startedAt === undefined) return undefined;
 	if (isPartial && !state.interval) state.interval = setInterval(invalidate, 1000);
@@ -75,7 +70,6 @@ interface ResultTheme {
 	bold(text: string): string;
 }
 
-// As in Pi's `codemode` output.
 const BLOCK_PREVIEW_LINES = 5;
 
 // Pi's `stripAnsi` pattern, derived from ansi-regex (MIT), which Pi does not export: OSC sequences ended by ST, and CSI sequences.
@@ -89,7 +83,6 @@ function displayText(text: string): string {
 	return text.replace(ANSI, "").replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\uFFF9-\uFFFB]/g, "").replace(/\r/g, "").replace(/\t/g, "   ");
 }
 
-/** Placeholders for a result's images where Pi shows them as text: when the terminal cannot show images or they are hidden. */
 function imageText(content: Array<{ type: string; data?: string; mimeType?: string }>, showImages: boolean | undefined): string {
 	if (getCapabilities().images && showImages) return "";
 	return content.flatMap((part) => part.type !== "image" ? [] : [imageFallback(
@@ -98,12 +91,10 @@ function imageText(content: Array<{ type: string; data?: string; mimeType?: stri
 	)]).join("\n");
 }
 
-/** Styled non-blank lines of `text`. */
 function outputText(text: string, theme: ResultTheme): string {
 	return displayText(text).split("\n").filter((line) => line.trim()).map((line) => theme.fg("toolOutput", line)).join("\n");
 }
 
-/** The warning Pi's bash renderer shows for truncated output. */
 function truncationWarning({ truncation, fullOutputPath }: Partial<Truncation>, theme: ResultTheme): string | undefined {
 	const warnings: string[] = [];
 	if (fullOutputPath) warnings.push(`Full output: ${fullOutputPath}`);
@@ -115,12 +106,6 @@ function truncationWarning({ truncation, fullOutputPath }: Partial<Truncation>, 
 	return warnings.length > 0 ? theme.fg("warning", `[${warnings.join(". ")}]`) : undefined;
 }
 
-/**
- * The collapsed view of `wait` results: each result as its line in bold, then the first visual lines of its body without
- * blank lines, indented, and the number of lines after them; then the notes, without blank lines, and the truncation
- * warning as Pi's bash renderer shows it. Like Pi's `codemode` output preview, it counts wrapped lines and caches its
- * lines per width.
- */
 export function renderResultList(results: { line: string; body: string }[], notes: string[], truncated: Partial<Truncation>, theme: ResultTheme): Component {
 	let cached: { width: number; lines: string[] } | undefined;
 	return {
@@ -146,11 +131,6 @@ export function renderResultList(results: { line: string; body: string }[], note
 	};
 }
 
-/**
- * The text output like Pi's default result, with the duration of a timed call below it.
- * Like Pi's `bash` result, a blank line precedes the output and the duration. When collapsed, `tidy` may show its view
- * instead, followed by the placeholders of the result's images.
- */
 export function renderTextResult(
 	result: { content: Array<{ type: string; text?: string; data?: string; mimeType?: string }> },
 	options: { expanded: boolean; isPartial: boolean },
@@ -159,7 +139,6 @@ export function renderTextResult(
 	tidy?: () => Component | undefined,
 ): Component {
 	const images = imageText(result.content, context.showImages);
-	// As Pi's text output of a result: its text items, then its image placeholders.
 	const text = result.content.flatMap((part) => part.type === "text" && part.text ? [displayText(part.text)] : []).join("\n");
 	const output = [text, images].filter(Boolean).join("\n").trim();
 	const lines = output ? output.split("\n") : [];

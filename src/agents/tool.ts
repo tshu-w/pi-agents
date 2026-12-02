@@ -21,12 +21,10 @@ import {
 } from "./registry.ts";
 import { listLine, savedModel, searchEntries } from "./search.ts";
 
-/** Registers the `agent` tool. */
 export function registerAgentTool(
 	pi: ExtensionAPI,
 	{ limits, roots, requireNode }: { limits: Limits; roots: RootRuntime; requireNode: (current: ExtensionContext) => AgentNode },
 ): void {
-	/** Agents visible to a node: its tree, and for a root Agent also the other root Agents. */
 	const visible = async (self: AgentNode, signal?: AbortSignal): Promise<Entry[]> => {
 		const tree = treeEntries(self.scopeId);
 		if (self.ownerId !== undefined) return tree;
@@ -158,7 +156,6 @@ export function registerAgentTool(
 					const page = items.slice(offset, offset + limit);
 					const agents = page.map(({ entry: { id, name, ownerId, state } }) => ({ id, name, ownerId, state }));
 					if (page.length === 0) return { content: [{ type: "text", text: "No matching Agents." }], details: { total: items.length, agents } };
-					// A loaded Agent's runtime knows its model; otherwise it is the one its Session file sets.
 					const modelOf = (entry: Entry): string | undefined => {
 						const live = nodes.get(entry.id)?.model?.() ?? entry.model;
 						if (live) return live;

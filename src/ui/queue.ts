@@ -6,7 +6,6 @@ const WIDGET_KEY = "pi-agents-queue";
 
 type Queued = { role: string; customType?: string; content?: unknown; details?: { delivery?: string; sender?: Sender } };
 
-/** One line for an Agent message: its sender and body. */
 function summary({ content, details }: Queued): string {
 	const text = typeof content === "string" ? content : "";
 	const sender = details?.sender;
@@ -19,16 +18,10 @@ export function queuedLines(agent: AgentSession["agent"]): string[] {
 	const queues = agent as unknown as Record<"steeringQueue" | "followUpQueue", { messages: Queued[] }>;
 	const lines = (label: string, messages: Queued[]) => messages
 		.filter((message) => message.role === "custom" && message.customType === MESSAGE_TYPE)
-		// A write waits in the steering queue but asks for nothing, so it is labeled apart from a steer.
 		.map((message) => `${message.details?.delivery === "write" ? "Write" : label}: ${summary(message)}`);
 	return [...lines("Steering", queues.steeringQueue.messages), ...lines("Follow-up", queues.followUpQueue.messages)];
 }
 
-/**
- * Lists the Agent messages queued in `session` under Pi's own queued messages. The list is read from
- * the queues on each render, so it follows them as they are consumed or cleared; `update` renders it
- * after a message is queued.
- */
 export function showQueue(ctx: ExtensionContext, session: () => AgentSession | undefined) {
 	let tui: TUI | undefined;
 	if (ctx.hasUI) {

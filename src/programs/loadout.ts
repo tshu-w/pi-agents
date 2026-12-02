@@ -5,7 +5,6 @@ import { PROGRAM_TOOL_NAME } from "./execute.ts";
 import { shortId } from "../agents/registry.ts";
 import { formatToolCall, moreLines, renderTextResult, startDuration, type DurationState } from "../render-call.ts";
 
-/** The first line of the `codemode` description, which the `program` intro replaces. */
 const CODEMODE_FIRST_LINE = "Run JavaScript code to orchestrate/compose tool calls\n";
 const MODEL_API_START = "\n\nModel API:";
 const TOOL_LIST_START = "\n\nNested tools:";
@@ -18,14 +17,11 @@ const CODE_PREVIEW_LINES = 10;
 // The colors Pi highlights JavaScript with; renderers get the same theme object after a theme change, so these tell it apart.
 const SYNTAX_COLORS = ["text", "muted", "syntaxComment", "syntaxKeyword", "syntaxFunction", "syntaxVariable", "syntaxString", "syntaxNumber", "syntaxType", "syntaxOperator", "syntaxPunctuation"] as const;
 
-/** A call row's state: its duration, and its script's highlighting, kept across redraws. */
 type CallState = DurationState & { script?: { code: string; colors: string; lines: string[] } };
 
 export const PROGRAM_ONLY_FLAG = "program-only";
-// Owned Agents run in their owner's process without its CLI flags, so the flag holds for the process.
 const PROGRAM_ONLY = Symbol.for("pi-agents:program-only");
 
-/** Applies `--program-only` to this process once a Session sees it, and activates `program`. */
 export function applyProgramOnlyFlag(pi: ExtensionAPI): void {
 	if (pi.getFlag(PROGRAM_ONLY_FLAG) === true) (globalThis as Record<symbol, unknown>)[PROGRAM_ONLY] = true;
 	const active = pi.getActiveTools();
@@ -45,10 +41,6 @@ function codemodeSettings(pi: ExtensionAPI): { mode: "on" | "only"; inlineBudget
 	};
 }
 
-/**
- * The `program` description: the intro, then the `codemode` script API with the Agent API before
- * its Model API, or before its tool list when it has no Model API.
- */
 function describeProgram(intro: string, agentApi: string, codemodeDescription: string): string {
 	const description = codemodeDescription.startsWith(CODEMODE_FIRST_LINE) ? codemodeDescription.slice(CODEMODE_FIRST_LINE.length) : codemodeDescription;
 	const modelApi = description.indexOf(MODEL_API_START);
@@ -57,10 +49,6 @@ function describeProgram(intro: string, agentApi: string, codemodeDescription: s
 	return `${intro}\n\n${before}\n\n${agentApi}${after}`;
 }
 
-/**
- * Presents the loadout with Pi's `codemode` `prepareLoadout`, following `codemode.mode`, and
- * moves its `codemode` description to `program`.
- */
 export function programLoadout(pi: ExtensionAPI, piCodemode: PiCodemode, intro: string, agentApi: string): (loadout: Loadout) => Changes {
 	const { prepareLoadout } = piCodemode.createCodemodeToolDefinition({
 		models: true,
@@ -75,12 +63,10 @@ export function programLoadout(pi: ExtensionAPI, piCodemode: PiCodemode, intro: 
 	};
 }
 
-/** The program description before the loadout is prepared. */
 export function programDescription(piCodemode: PiCodemode, intro: string, agentApi: string): string {
 	return describeProgram(intro, agentApi, piCodemode.createCodemodeDescription([], { models: true }));
 }
 
-/** Calls render in function-call form, with the `run` script below it. Results render like `codemode`. */
 export function programRenderers(piCodemode: PiCodemode): Renderers {
 	return {
 		renderCall(args, theme, context) {
@@ -101,7 +87,6 @@ export function programRenderers(piCodemode: PiCodemode): Renderers {
 			component.setText(text);
 			return component;
 		},
-		// `wait` shows how long it has waited; the other results render like `codemode`.
 		renderResult: (result, options, theme, context) => (context.args as { action?: string }).action === "wait"
 			? renderTextResult(result, options, theme, context)
 			: piCodemode.renderResult(result, options, theme, context) as Text,

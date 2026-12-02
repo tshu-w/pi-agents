@@ -13,7 +13,6 @@ const instructions = readFileSync(new URL("./main-agent.md", import.meta.url), "
  * A main Agent is a Session an entry of `main.json` names: `pd main --name <entry>` starts one with `--main=<entry>`,
  * and `/new` in it starts the next for the same entry. It gets the main Agent's instructions.
  */
-// A Session may be opened by another path than main.json names, as through a symlinked session directory.
 const same = (a: string, b: string) => canonicalPath(a) === canonicalPath(b);
 
 export function registerMainAgent(pi: ExtensionAPI): void {
@@ -35,7 +34,6 @@ export function registerMainAgent(pi: ExtensionAPI): void {
 			for (const name of names) mains[name] = file;
 			const record = statePaths().mainSession;
 			mkdirSync(path.dirname(record), { recursive: true, mode: 0o700 });
-			// Replaced at once, so that a reader never sees it half written.
 			const temporary = `${record}.${process.pid}`;
 			writeFileSync(temporary, JSON.stringify(mains), { mode: 0o600 });
 			renameSync(temporary, record);

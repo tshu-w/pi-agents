@@ -5,7 +5,6 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// Pi does not export its resolvePath; session paths only need ~ and file:// handling.
 export function resolvePath(input) {
   const path = input.startsWith('file://') ? fileURLToPath(input) : input;
   return resolve(path === '~' ? homedir() : path.startsWith('~/') ? join(homedir(), path.slice(2)) : path);
@@ -34,12 +33,10 @@ export function statePaths(env = process.env) {
   };
 }
 
-/** Pi's agent directory: PI_CODING_AGENT_DIR, or ~/.pi/agent. */
 export function agentDir(env = process.env) {
   return env.PI_CODING_AGENT_DIR ? resolvePath(env.PI_CODING_AGENT_DIR) : join(homedir(), '.pi/agent');
 }
 
-/** The session directory configured without `--session-dir`: PI_CODING_AGENT_SESSION_DIR, then the global `sessionDir` setting. */
 function configuredSessionDir(env = process.env) {
   if (env.PI_CODING_AGENT_SESSION_DIR) return resolvePath(env.PI_CODING_AGENT_SESSION_DIR);
   let setting;
@@ -48,7 +45,6 @@ function configuredSessionDir(env = process.env) {
   if (typeof setting === 'string' && setting) return resolvePath(setting);
 }
 
-/** Pi's session directory without `--session-dir`: the configured one, or `sessions/` in the agent directory. */
 export function sessionDir(env = process.env) {
   return configuredSessionDir(env) ?? join(agentDir(env), 'sessions');
 }

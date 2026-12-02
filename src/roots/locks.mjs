@@ -3,7 +3,6 @@ import { createHash } from 'node:crypto';
 import { closeSync, constants, lstatSync, mkdirSync, openSync, readdirSync, realpathSync, unlinkSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 
-/** The Session ID of a lock key: `id:<id>`, or `path:<file>` whose name ends with `_<id>.jsonl`. */
 function sessionLabel(key) {
   if (key.startsWith('id:')) return key.slice(3);
   return basename(key.slice(5), '.jsonl').split('_').pop();
@@ -20,9 +19,6 @@ export class SessionOccupiedError extends Error {
   }
 }
 
-// Each contender for a lock creates its own file, `<key hash>.<pid>-<start>.lock`, and holds the
-// lock if no other live process has such a file. Only its creator or a pruner of a dead process
-// removes a file, so a holder's file never disappears under it.
 const RETRIES = 3;
 
 function pidAlive(pid) {
@@ -30,7 +26,6 @@ function pidAlive(pid) {
   catch (error) { if (error.code === 'ESRCH') return false; if (error.code === 'EPERM') return true; throw error; }
 }
 
-/** When the process started, as ps reports it, or NaN without ps. */
 function startOf(pid) {
   const ps = spawnSync('/bin/ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } });
   return ps.status === 0 ? Date.parse(ps.stdout.trim()) : NaN;
@@ -41,7 +36,6 @@ function startOf(pid) {
 let selfStart;
 const ownStart = () => selfStart ??= startOf(process.pid) || 0;
 
-/** Whether a lock's holder still runs. A process that reused its PID started later; without a known start, the PID is trusted. */
 function alive(owner) {
   if (owner.pid === process.pid) return owner.start === ownStart();
   if (!pidAlive(owner.pid)) return false;
@@ -52,7 +46,6 @@ function alive(owner) {
 
 const keyHash = sessionId => createHash('sha256').update(sessionId).digest('hex');
 
-/** The lock files in `stateDir`, optionally only those of one key, with their holders. */
 function lockFiles(stateDir, hash) {
   let names;
   try { names = readdirSync(stateDir); }
@@ -108,19 +101,15 @@ function createLock({ stateDir, sessionId }) {
     }
     if (!other) return { owner, release() { removeFile(path); } };
     removeFile(path);
-    // Contenders that see each other both back off; a short random pause lets one of them win.
     if (attempt === RETRIES) throw new SessionOccupiedError(sessionId, other.owner);
     Atomics.wait(pause, 0, 0, 5 + Math.random() * 20);
   }
 }
 
-/** Removes the lock files of processes that ended without releasing them. */
 export function pruneLocks(stateDir) {
   for (const lock of lockFiles(stateDir)) if (!alive(lock.owner)) removeFile(lock.path);
 }
 
-// A process's own lock reads as held, so the extension, the guard and a
-// /resume wait share each lock through one reference-counted table.
 const locks = globalThis[Symbol.for('pi-agents.locks')] ??= new Map();
 
 const tableKey = (stateDir, sessionId) => `${resolve(stateDir)}\n${sessionId}`;
@@ -169,13 +158,11 @@ function reserveKeys(stateDir, keys) {
   return { release() { for (const lock of held) lock.release(); } };
 }
 
-// This process may acquire its own locks again, so only another process can hold them.
 function heldElsewhere(stateDir, sessionId) {
   if (locks.has(tableKey(stateDir, sessionId))) return false;
   return lockFiles(stateDir, keyHash(sessionId)).some(lock => alive(lock.owner));
 }
 
-/** Whether `reserve` would find the Session occupied, without creating or acquiring its locks. */
 export function isLocked(stateDir, sessionFile, id) {
   return lockKeys(sessionFile, id).some(key => heldElsewhere(stateDir, key));
 }

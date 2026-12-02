@@ -57,14 +57,12 @@ type Conversation = NonNullable<ReturnType<AgentNode["agents"]["conversation"]>>
 type ToolCall = Extract<Extract<Message, { role: "assistant" }>["content"][number], { type: "toolCall" }>;
 type Display = ReturnType<AgentViewer["display"]>;
 
-/** Stops the elapsed-time timer of a tool component the viewer drops; only a final result stops it otherwise. */
 function stopTimer(tool: ToolExecutionComponent): void {
 	const state = (tool as unknown as { rendererState: { interval?: ReturnType<typeof setInterval> } }).rendererState;
 	clearInterval(state.interval);
 	state.interval = undefined;
 }
 
-/** A spinner and message for the editor's top border, like Pi's working status. */
 class WorkingStatus extends Loader {
 	renderInBorder(width: number): string {
 		const line = super.render(width + 2)[1] ?? "";
@@ -80,7 +78,6 @@ class WorkingStatus extends Loader {
 	}
 }
 
-/** What Pi's footer needs beyond the Session: the Agent's git branch, and no extension statuses. */
 function footerData(cwd: string, ctx: ExtensionContext): ReadonlyFooterDataProvider {
 	let branch: string | null;
 	try {
@@ -97,7 +94,6 @@ function footerData(cwd: string, ctx: ExtensionContext): ReadonlyFooterDataProvi
 	};
 }
 
-/** The lines a scroll key of Pi's fullscreen mode moves the view up, negative for down, or undefined for another key. */
 function scrollKey(keys: KeybindingsManager, data: string, page: number): number | undefined {
 	const moves = [
 		["tui.altScreen.pageUp", page], ["tui.altScreen.pageDown", -page],
@@ -108,10 +104,6 @@ function scrollKey(keys: KeybindingsManager, data: string, page: number): number
 	return moves.find(([action]) => keys.matches(data, action))?.[1];
 }
 
-/**
- * Shows a viewer in place of Pi's chat in fullscreen mode, and returns a function that restores it. The viewer takes
- * Pi's layout, so its transcript above `dock` is browsed as Pi's transcript.
- */
 function mountViewer(tui: ViewportTUI, theme: Theme, ctx: ExtensionContext, transcript: Component, dock: Component[]): () => void {
 	const previous = (tui as unknown as { layoutRoot?: Component }).layoutRoot;
 	const view = new ScrollView(transcript, {
@@ -122,7 +114,6 @@ function mountViewer(tui: ViewportTUI, theme: Theme, ctx: ExtensionContext, tran
 		scrollbarTrackStyle: (text) => theme.fg("scrollbarTrack", text),
 		scrollbarThumbStyle: (text) => theme.fg("scrollbarThumb", text),
 	});
-	// As Pi's fullscreen layout: the transcript takes the room the dock leaves.
 	tui.setLayoutRoot(new VStack([
 		{ component: view, basis: 0, grow: 1, shrink: 1, minSize: 1 },
 		{ component: new VStack(dock.map((component) => ({ component, shrink: 1, minSize: 0 }))), basis: "auto", grow: 0, shrink: 1, minSize: 1 },
@@ -130,25 +121,19 @@ function mountViewer(tui: ViewportTUI, theme: Theme, ctx: ExtensionContext, tran
 	return () => tui.setLayoutRoot(previous);
 }
 
-/** The user's view of one owned Agent: its conversation, and an editor whose text goes to it. */
 class AgentViewer implements Component, Focusable {
 	private readonly editor: CustomEditor;
 	private readonly transcript = new Container();
 	private readonly footer: FooterComponent;
 	private session?: AgentSession;
 	private streaming?: Message;
-	/** The component of the streaming assistant message and its tool calls, which its updates change in place. */
 	private live?: { component: AssistantMessageComponent; calls: Set<string> };
-	/** Tool components without a result. */
 	private tools = new Map<string, ToolExecutionComponent>();
 	private running = new Map<string, { partial?: ToolResult }>();
-	/** The conversation's messages the transcript shows, by their count and the last one. */
 	private shown = 0;
 	private last?: Message;
-	/** Streaming messages that ended in the transcript before reaching the conversation's messages. */
 	private ended = 0;
 	private expanded = false;
-	/** Lines scrolled up from the end, in regular mode. */
 	private scroll = 0;
 	private fullscreen: boolean;
 	private status = "";
@@ -181,7 +166,6 @@ class AgentViewer implements Component, Focusable {
 		this.editor.onAction("app.message.followUp", () => this.send(this.editor.getText(), "followUp"));
 		this.editor.onAction("app.tools.expand", () => {
 			this.expanded = !this.expanded;
-			// As Pi does, in place.
 			for (const child of this.transcript.children) (child as { setExpanded?: (expanded: boolean) => void }).setExpanded?.(this.expanded);
 			this.tui.requestRender();
 		});
@@ -214,7 +198,6 @@ class AgentViewer implements Component, Focusable {
 		this.tui.requestRender();
 	}
 
-	/** In fullscreen mode, the viewer draws itself in place of Pi's chat (`mountViewer`); in regular mode, over the screen. */
 	render(width: number): string[] {
 		if (this.fullscreen) return [];
 		const queue = this.renderQueue(width);
@@ -236,7 +219,6 @@ class AgentViewer implements Component, Focusable {
 		return this.transcript.render(width);
 	}
 
-	/** Brings the transcript and the working status up to the conversation, before any of them renders. */
 	private prepare(): void {
 		const conversation = this.owner.agents.conversation(this.entry.id);
 		this.sync(conversation);
@@ -245,12 +227,10 @@ class AgentViewer implements Component, Focusable {
 
 	private renderQueue(width: number): string[] {
 		this.prepare();
-		// The user's inputs the Agent has not received, as Pi shows queued messages.
 		return this.owner.agents.userQueue(this.entry.id).map(({ text, delivery }) =>
 			truncateToWidth(this.theme.fg("dim", ` ${delivery === "steer" ? "Steering" : "Follow-up"}: ${text.replace(/\s+/g, " ")}`), width));
 	}
 
-	/** Pi's footer for the Agent, with the way back at the right of its first line when it fits, marked so it stands out. */
 	private renderFooter(width: number): string[] {
 		const [cwd = "", ...footer] = this.footer.render(width);
 		const back = this.theme.fg("accent", `${keyText("app.clear")} back`);
@@ -284,7 +264,6 @@ class AgentViewer implements Component, Focusable {
 		}
 	}
 
-	/** Stops the Agent, and first puts the user's inputs it has not received back in the editor, as Pi does on abort. */
 	private abort(): void {
 		const queued = this.owner.agents.userQueue(this.entry.id, true).map(({ text }) => text).join("\n\n");
 		if (queued) this.editor.setText([queued, this.editor.getText()].filter((text) => text.trim()).join("\n\n"));
@@ -292,7 +271,6 @@ class AgentViewer implements Component, Focusable {
 			this.ctx.ui.notify(error instanceof Error ? error.message : String(error), "error"));
 	}
 
-	/** Follows the Agent's Session once it is loaded. */
 	private attach(): void {
 		const session = this.owner.agents.conversation(this.entry.id)?.session;
 		if (!session || session === this.session) return;
@@ -310,7 +288,6 @@ class AgentViewer implements Component, Focusable {
 		}));
 	}
 
-	/** Applies a streaming update to the shown components in place, as Pi does; the next render adds new messages. */
 	private update(event: AgentSessionEvent): void {
 		if (event.type === "message_update" && this.live && event.message.role === "assistant") {
 			this.live.component.updateContent(event.message, true);
@@ -321,7 +298,6 @@ class AgentViewer implements Component, Focusable {
 				else if (conversation) this.addTool(part, conversation, this.display(conversation), this.live.calls);
 			}
 		} else if (event.type === "message_end" && this.live && event.message.role === "assistant") {
-			// As Pi does, the streaming message's component ends with it, before the next message streams.
 			const conversation = this.owner.agents.conversation(this.entry.id);
 			if (conversation) this.end(event.message, conversation, this.display(conversation));
 			this.ended++;
@@ -334,10 +310,6 @@ class AgentViewer implements Component, Focusable {
 		this.tui.requestRender();
 	}
 
-	/**
-	 * The working status in the editor's border, and its color from the Agent's thinking level, as in Pi: `Working`,
-	 * spinner and text in the border's color.
-	 */
 	private syncStatus(conversation: Conversation | undefined): void {
 		this.editor.borderColor = this.theme.getThinkingBorderColor((conversation?.thinkingLevel ?? "off") as never);
 		const state = this.owner.agents.counts(this.entry.id)?.state;
@@ -350,7 +322,6 @@ class AgentViewer implements Component, Focusable {
 		this.editor.setWorkingStatusIndicator(this.indicator as unknown as StatusIndicator);
 	}
 
-	/** The transcript's display settings: as Pi's chat shows messages, with the settings of the Session the viewer is in. */
 	private display(conversation: Conversation) {
 		const current = agentSession(this.ctx.sessionManager)!;
 		const settings = current.settingsManager;
@@ -365,7 +336,6 @@ class AgentViewer implements Component, Focusable {
 		};
 	}
 
-	/** Adds the conversation's new messages to the transcript, and starts over when its earlier messages changed. */
 	private sync(conversation: Conversation | undefined): void {
 		const messages = conversation?.messages ?? [];
 		if (messages.length < this.shown || (this.shown > 0 && messages[this.shown - 1] !== this.last)) {
@@ -382,7 +352,6 @@ class AgentViewer implements Component, Focusable {
 		const display = this.display(conversation);
 		for (const message of messages.slice(this.shown)) {
 			if (message.role !== "assistant") this.add(message, conversation, display);
-			// An ended streaming message is shown already.
 			else if (this.ended > 0) this.ended--;
 			else if (this.live) this.end(message, conversation, display);
 			else this.add(message, conversation, display);
@@ -399,7 +368,6 @@ class AgentViewer implements Component, Focusable {
 		}
 	}
 
-	/** Shows the streaming message whole as it ended. */
 	private end(message: Message, conversation: Conversation, display: Display): void {
 		if (!this.live || message.role !== "assistant") return;
 		this.live.component.updateContent(message);
@@ -488,11 +456,9 @@ class AgentViewer implements Component, Focusable {
 	}
 }
 
-/** The user's view of one background Program, as its tool call shows in the foreground. */
 class ProgramViewer implements Component, Focusable {
 	private readonly tool: ToolExecutionComponent;
 	private expanded = false;
-	/** Lines scrolled up from the end. */
 	private scroll = 0;
 	private disposers: Array<() => void> = [];
 	focused = false;
@@ -546,7 +512,6 @@ class ProgramViewer implements Component, Focusable {
 		const lines = this.tool.render(width);
 		this.scroll = Math.min(this.scroll, Math.max(0, lines.length - budget));
 		const end = lines.length - this.scroll;
-		// As tall as its content, so the Session shows above it.
 		return [...border, ...lines.slice(Math.max(0, end - budget), end), " ".repeat(width), footer];
 	}
 
@@ -570,7 +535,6 @@ class ProgramViewer implements Component, Focusable {
 	}
 }
 
-/** A filterable list in place of the editor, like Pi Durable's conversation switcher. */
 class ListSelector extends Container implements Focusable {
 	private readonly input = new Input();
 	private readonly listContainer = new Container();
@@ -631,7 +595,6 @@ class ListSelector extends Container implements Focusable {
 	}
 }
 
-/** The Agents in the current Agent's tree, including Programs' Agents, those not idle first and newest first within each group. */
 export function ownedEntries(self: AgentNode): Entry[] {
 	const entries: Entry[] = [];
 	const visit = (tasks: Task[]) => {
@@ -646,22 +609,16 @@ export function ownedEntries(self: AgentNode): Entry[] {
 
 const PROGRAM_ITEM = "program:";
 
-/**
- * `/tasks`: picks an Agent in the tree, a background Program of the current Agent, or a running one of another Agent, live ones first and newest first, and opens
- * it in the viewer. `paddingX` is Pi's editor padding, so the viewer's editor lines up as Pi's does.
- */
 export async function openTaskViewer(ctx: ExtensionContext, self: AgentNode, paddingX: number): Promise<void> {
 	const entries = ownedEntries(self);
 	const records = [self, ...entries.flatMap((entry) => nodes.get(entry.id) ?? [])]
 		.flatMap((caller) => caller.programs?.list().map((record) => ({ caller, programs: caller.programs!, record })) ?? [])
-		// Another Agent's ended Programs show in its conversation; its Session may not be loaded to list them.
 		.filter(({ caller, record }) => caller === self || record.state === "running");
 	if (entries.length === 0 && records.length === 0) {
 		ctx.ui.notify("No tasks.", "info");
 		return;
 	}
 	const byId = new Map(entries.map((entry) => [entry.id, entry]));
-	// An Agent under another owned Agent or a Program is named with its owners up to the current Agent.
 	const owners = (ownerId: string | undefined): string => {
 		const owner = ownerId === undefined ? undefined : byId.get(ownerId);
 		if (owner) return ` ‹ ${path(owner)}`;
@@ -684,7 +641,6 @@ export async function openTaskViewer(ctx: ExtensionContext, self: AgentNode, pad
 	const items: SelectItem[] = tasks
 		.sort((a, b) => Number(b.live) - Number(a.live) || b.at.localeCompare(a.at))
 		.map((task) => task.item);
-	// In regular mode, a viewer shows over the screen; in fullscreen mode, it takes Pi's layout (`mountViewer`).
 	let overlay = true;
 	const id = await ctx.ui.custom<string | undefined>((tui, theme, keys, done) => {
 		overlay = !isViewportTUI(tui);

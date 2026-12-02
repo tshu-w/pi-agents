@@ -1,10 +1,8 @@
-// pd and the workbench run outside Pi, so they load Pi's modules from the package of the `pi` they run.
 import { accessSync, constants, existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { delimiter, dirname, join, resolve } from 'node:path';
 
 const PACKAGE = '@earendil-works/pi-coding-agent';
 
-/** Keep a matching PATH entry unresolved so an installation upgrade can retarget it. */
 export function executableOnPath(name, current, env = process.env) {
   const identity = name === 'pi' ? piPackage : realpathSync;
   const missing = !existsSync(current);
@@ -27,7 +25,6 @@ export function piLaunch(cli, args, env = process.env) {
   return { command: executableOnPath('node', process.execPath, env), args: [cli, ...args] };
 }
 
-/** Pi's package directory, found from its executable: an npm bin link or a Homebrew wrapper. */
 export function piPackage(executable) {
   for (let dir = dirname(realpathSync(executable)); ; dir = dirname(dir)) {
     for (const candidate of [dir, join(dir, 'lib/node_modules', PACKAGE), join(dir, 'libexec/lib/node_modules', PACKAGE)]) {

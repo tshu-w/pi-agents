@@ -1,5 +1,3 @@
-// The workbench: lists root Sessions from the daemon, attaches to them, and sends them messages.
-// It runs outside Pi, so it loads pi-tui and Pi's theme from the package of the `pi` it wraps.
 import { randomUUID } from 'node:crypto';
 import { watch } from 'node:fs';
 import { readFile } from 'node:fs/promises';
@@ -39,7 +37,6 @@ function textOf(content) {
   return Array.isArray(content) ? content.filter(block => block?.type === 'text').map(block => block.text).join('\n') : '';
 }
 
-/** The messages on the Session's active branch since its last compaction, oldest first, read as Pi reads the Session. */
 async function branchMessages(pi, file) {
   const entries = pi.parseSessionEntries(await readFile(file, 'utf8'));
   // Older Sessions take Pi's current form.
@@ -56,7 +53,6 @@ async function branchMessages(pi, file) {
   return branch.reverse().flatMap(entry => pi.sessionEntryToContextMessages(entry));
 }
 
-// As Codex shows elapsed time: 45s, 1m 05s, 1h 02m.
 function elapsed(ms) {
   const seconds = Math.max(0, Math.floor(ms / 1000));
   if (seconds < 60) return `${seconds}s`;
@@ -66,22 +62,13 @@ function elapsed(ms) {
 
 const FAILED = ['error', 'aborted', 'length'];
 
-/**
- * Messages and replies as Pi shows them, thinking left out. A turn starts at the user's input, or at a custom message
- * after the Agent stopped, such as a notification. A finished turn shows only its last text, and its other texts, tool
- * calls, retries, and custom messages fold to one rule before it, such as `─── Worked for 1m 23s, 6 steps: bash, read ───`.
- * While the Session is `working` and its last turn has not ended, that turn shows its texts, and only its steps fold;
- * background work, such as a Program, keeps the Session working after its turn ended.
- */
 export function conversation({ tui: T, pi, themes }, messages, { outputPad, working }) {
   const { theme } = themes;
   const markdown = themes.getMarkdownTheme();
   const view = new T.Container();
   const isUser = message => message.role === 'user' || (message.role === 'custom' && message.customType === 'pi-agents' && message.details?.user);
-  // As in Pi's chat, a custom message not for display is skipped, and so is empty input.
   messages = messages.filter(message => isUser(message) ? textOf(message.content).trim() : message.role !== 'custom' || message.display);
   const hasText = message => message.content.some(part => part.type === 'text' && part.text.trim());
-  // A failure is recovered when its turn goes on before the next user input.
   const recovered = index => {
     for (const message of messages.slice(index + 1)) {
       if (isUser(message)) return false;
@@ -89,7 +76,6 @@ export function conversation({ tui: T, pi, themes }, messages, { outputPad, work
     }
     return false;
   };
-  // Each turn by the index of its first message, with its start and the start of its last assistant message.
   const folded = new Set(), starts = new Map(), first = {};
   let last = first, texts = [], ended = true;
   const finish = () => { for (const index of texts.slice(0, -1)) folded.add(index); texts = []; };
@@ -112,14 +98,12 @@ export function conversation({ tui: T, pi, themes }, messages, { outputPad, work
   let turn = starts.get(0) ?? first, timed = false;
   let steps = 0, retries = 0, notes = false, custom = false;
   let tools = [];
-  // Tool names are dropped from the end, then elided, before the label is truncated.
   const rule = (head, retry = '', names = []) => {
     if (!(view.children.at(-1) instanceof T.Spacer)) view.addChild(new T.Spacer(1));
     const label = shown => theme.fg('muted', head) + retry + theme.fg('muted', shown.length ? `: ${shown.join(', ')}` : '');
     view.addChild({
       invalidate() {},
       render(width) {
-        // The rule is indented like Pi's text.
         const inner = Math.max(0, width - 2 * outputPad), room = Math.max(0, inner - 8);
         let text = label(names);
         for (let count = names.length - 1; count >= 0 && T.visibleWidth(text) > room; count--) text = label([...names.slice(0, count), '…']);
@@ -131,7 +115,6 @@ export function conversation({ tui: T, pi, themes }, messages, { outputPad, work
   const fold = () => {
     if (!steps && !retries && !notes) return;
     let head = steps ? `${steps} step${steps > 1 ? 's' : ''}` : '';
-    // The first rule of a finished turn tells how long it took.
     if (!timed && turn !== current && turn.start !== undefined && turn.end !== undefined) {
       head = [`Worked for ${elapsed(turn.end - turn.start)}`, head].filter(Boolean).join(', ');
     }
@@ -159,7 +142,6 @@ export function conversation({ tui: T, pi, themes }, messages, { outputPad, work
       if (folded.has(index)) notes = true;
       else if (content.length || (failed && !retried)) {
         fold();
-        // A retried failure keeps its text but not its error.
         const shown = retried ? { ...message, content, stopReason: 'stop', errorMessage: undefined } : { ...message, content };
         view.addChild(new pi.AssistantMessageComponent(shown, true, markdown, undefined, outputPad));
       }
@@ -189,15 +171,12 @@ function age(ms) {
 
 const time = session => Math.max(session.finishedAt ?? 0, Date.parse(session.updatedAt ?? '') || 0);
 const label = session => session.name || session.title || session.id.slice(0, 8);
-// Notices quote the label, since a title can read as part of the notice.
 const named = session => `"${label(session)}"`;
 const COMMANDS = [
   { value: '/resume', label: 'resume', description: 'Open a past Session' },
   { value: '/quit', label: 'quit', description: 'Exit the workbench' },
 ];
-// A large Session takes a while to reread, so the preview follows it at most once a second.
 const PREVIEW_REFRESH_MS = 1000;
-// Pi's working spinner.
 const SPINNER = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 const GROUPS = [
   ['attention', 'Needs attention', 'Sessions with a question for you or a reply you have not read'],
@@ -211,7 +190,6 @@ function stateOf(session) {
 }
 
 /**
- * Runs the workbench until the user quits.
  * @param {{ pi: string, paths: ReturnType<typeof import('./roots/paths.mjs').statePaths>, sessionDir: string }} options
  */
 export async function workbench({ pi: executable, paths, sessionDir }) {
@@ -228,7 +206,6 @@ export async function workbench({ pi: executable, paths, sessionDir }) {
 
   const terminal = new T.ProcessTerminal();
   const ui = new T.TuiMainScreen(terminal);
-  // Resolves theme pairs such as `light/dark` from the terminal's colors, as Pi does.
   const themeSync = new themeController.InteractiveThemeController(ui, {
     getSettingsManager: () => settings,
     showError: message => say(message, 'error'),
@@ -236,14 +213,10 @@ export async function workbench({ pi: executable, paths, sessionDir }) {
   });
   const env = Object.fromEntries(Object.entries(process.env).filter(entry => entry[1] !== undefined));
   let sessions = [], stream, connected = false, quitting = false;
-  // `picked` is the Session last chosen with `@` and its mention; a message starting with the mention goes to it.
   let selectedKey, top = 0, notice, modal, pane, picked, lastCtrlC = 0, finish;
-  // The list, or a Session it is opening or attached to.
   let mode = { kind: 'list' };
-  // Messages in flight by Session ID; each settles once the daemon has delivered it, waking the Session if needed.
   const sending = new Map();
 
-  /** How `@` refers to a Session: its name when that is one word, otherwise the shortest unique ID prefix. */
   function mention(session) {
     if (session.name && !/\s/.test(session.name)) return session.name;
     for (let length = 8; length < session.id.length; length++) {
@@ -253,24 +226,18 @@ export async function workbench({ pi: executable, paths, sessionDir }) {
     return session.id;
   }
 
-  // Notices read as Pi's: statuses are dim, and warnings and errors carry their prefix.
   const PREFIXES = { warning: 'Warning: ', error: 'Error: ' };
   function say(text, color = 'dim') {
     notice = text && theme.fg(color, `${PREFIXES[color] ?? ''}${text}`);
     ui.requestRender();
   }
 
-  /**
-   * Rows in display order: gaps, group headers, notes for empty groups, and Sessions; `choices` are the Sessions.
-   * Rebuilt only when the daemon sends new Sessions, since a key press reads them several times.
-   */
   let layout;
   function rows() {
     if (layout?.sessions === sessions) return layout;
     const list = [];
     const sorted = sessions.map(session => ({ session, time: time(session) })).sort((a, b) => b.time - a.time).map(entry => entry.session);
     for (const [state, title, note] of GROUPS) {
-      // Main Agents come first in their group.
       const members = sorted.filter(session => stateOf(session) === state).sort((a, b) => !a.main - !b.main);
       if (list.length) list.push({ gap: true });
       list.push({ header: title });
@@ -295,7 +262,6 @@ export async function workbench({ pi: executable, paths, sessionDir }) {
     ui.requestRender();
   }
 
-  // The shape shows whether the process is alive, the color the Session's state.
   function icon(session) {
     if (session.status === 'working') return theme.fg('accent', SPINNER[Math.floor(Date.now() / 80) % SPINNER.length]);
     if (session.status === 'unknown') return theme.fg('dim', '?');
@@ -326,11 +292,9 @@ export async function workbench({ pi: executable, paths, sessionDir }) {
     return truncate(`${pointer}${icon(session)} ${isSelected ? theme.bold(name) : name}  ${middle}${right}`, width);
   }
 
-  /** Pi's startup header: the logo, then the title and counts, then key hints. */
   function header(width) {
     const counts = GROUPS.map(([state, title]) => `${sessions.filter(session => stateOf(session) === state).length} ${title.toLowerCase()}`).join(' · ');
     const title = `${theme.bold('Pi Agents')}${theme.fg('dim', ` · ${connected ? counts : 'connecting…'}`)}`;
-    // While the preview is open, the keys are its own: Enter may send a message, so `app.tools.expand` attaches.
     const keys = pane ? [
       hints.keyHint('app.tools.expand', 'attach'),
       hints.rawKeyHint(['lineUp', 'halfPageUp', 'pageUp', 'lineDown', 'halfPageDown', 'pageDown']
@@ -355,10 +319,8 @@ export async function workbench({ pi: executable, paths, sessionDir }) {
   editor.focused = true;
   editor.onSubmit = text => {
     void submit(text.trim());
-    // The preview stays open, ready for another message to its Session.
     if (pane) editor.setText(pane.mention);
   };
-  // Completes commands after `/` at the start of the input; `@` opens Pi's session picker instead.
   editor.setAutocompleteProvider({
     async getSuggestions(lines, cursorLine, cursorCol) {
       const before = cursorLine === 0 ? lines[0].slice(0, cursorCol) : '';
@@ -383,13 +345,9 @@ export async function workbench({ pi: executable, paths, sessionDir }) {
       const lines = ['', ...header(width), ''];
       const input = ['', notice ? truncate(` ${notice}`, width) : '', ...editor.render(width)];
       const { list } = rows();
-      // The preview sits between the list and the input. It may take all the space the list leaves, and the
-      // list keeps at least a third of it.
       const space = terminal.rows - lines.length - input.length;
       const preview = pane?.render(width, Math.max(5, space - Math.min(list.length, Math.floor(space / 3)))) ?? [];
       const current = selected()?.key;
-      // The selected row, and its group header when it fits, stay on screen. When the selection leaves the
-      // screen, the list scrolls by half a screen, so most key presses redraw two rows rather than the whole list.
       const height = Math.max(3, terminal.rows - lines.length - preview.length - input.length);
       const index = Math.max(0, list.findIndex(row => row.key === current));
       const anchor = list[index - 1]?.header ? index - 1 : index;
@@ -401,14 +359,11 @@ export async function workbench({ pi: executable, paths, sessionDir }) {
           : row.note ? truncate(theme.fg('dim', `  ${row.note}`), width)
             : renderRow(row, row.key === current, width));
       }
-      // The input stays at the bottom of the screen, as in Pi's fullscreen mode.
       lines.push(...preview, ...Array(height - visible.length).fill(''), ...input);
       return lines;
     },
     handleInput(data) {
-      // Holding only the preview's mention, the input counts as empty.
       const empty = ['', pane?.mention].includes(editor.getText());
-      // As in a Session, the detach key leaves and everything keeps running; in the preview, it returns to the list.
       if (isDetach(data)) return void (pane ? pane.close() : quit());
       if (mode.kind !== 'list') return;
       if (pane?.handleInput(data, empty)) return;
@@ -420,7 +375,6 @@ export async function workbench({ pi: executable, paths, sessionDir }) {
       }
       if (T.matchesKey(data, 'ctrl+x')) return interrupt();
       if (empty && keybindings.matches(data, 'app.session.delete')) return void remove(selected()?.session);
-      // The preview's mention stays: an edit that would remove or change it is undone.
       if (pane) {
         const before = editor.getText();
         editor.handleInput(data);
@@ -466,7 +420,6 @@ export async function workbench({ pi: executable, paths, sessionDir }) {
             stream = undefined;
             connected = false;
             ui.requestRender();
-            // A daemon that retires for an update hands over to the next one.
             if (!quitting) void connect();
           },
         });
@@ -497,13 +450,11 @@ export async function workbench({ pi: executable, paths, sessionDir }) {
     else say('');
   }
 
-  /** Attaches to a Session, starting it in a host when it is not running. */
   async function openSession(session) {
     if (mode.kind !== 'list') return;
     mode = { kind: 'opening', id: session.id };
     stream?.send({ type: 'show', id: session.id });
     try {
-      // A message just sent may be waking the Session in a host.
       await sending.get(session.id);
       const running = host => host.session?.id === session.id;
       const hosted = (await settledHosts(paths, running)).find(running);
@@ -562,14 +513,12 @@ export async function workbench({ pi: executable, paths, sessionDir }) {
     let messages;
     try { messages = await branchMessages(pi, session.sessionFile); }
     catch (error) { return say(error.message, 'error'); }
-    // A turn left unended, as when Pi quit mid-turn, folds as finished once the daemon reports the Session stopped working.
     const working = () => ['working', 'blocked'].includes(sessions.find(other => other.id === session.id)?.status ?? session.status);
     let busy = working();
     const show = () => conversation(modules, messages, { outputPad: settings.getOutputPad(), working: busy });
     let body = show();
     const border = themes.getEditorTheme().borderColor;
     let scroll = 0, page = 1, timer, reading, stale, closed, scrolled, hideBar;
-    // A turn the preview shows counts as seen.
     const see = () => stream?.send({ type: 'see', id: session.id });
     see();
     // Pi appends each finished message to the file, so the preview follows the Session as it works.
@@ -591,7 +540,6 @@ export async function workbench({ pi: executable, paths, sessionDir }) {
         see();
         ui.requestRender();
       }
-      // A change during the read may have come too late for it.
       if (stale) {
         stale = false;
         changed();
@@ -604,29 +552,22 @@ export async function workbench({ pi: executable, paths, sessionDir }) {
       see();
       clearTimeout(timer);
       clearTimeout(hideBar);
-      // A draft stays, still addressed to the Session.
       if (editor.getText() === pane?.mention) editor.setText('');
       pane = undefined;
       ui.requestRender(true);
     };
-    // The input starts with a mention of the Session, so typed text goes to it as `@` messages do.
-    // While the input holds nothing else, the preview takes the list's keys too.
     pane = {
       session,
       mention: `@${mention(session)} `,
       close,
       invalidate() { body.invalidate(); },
-      /** A short conversation takes only its own height; a longer one takes `max` lines and scrolls. */
       render(width, max) {
         if (busy !== working()) {
           busy = !busy;
           body = show();
         }
-        // The selected row and the input's mention name the Session, so the preview needs no title. A blank line
-        // sets it apart from the list.
         const top = ['', border('─'.repeat(width))];
         const bar = width > 1 ? settings.getFullscreenScrollbar() : 'hidden';
-        // The conversation starts right below the border.
         // A copy: Pi's components return lines they keep.
         const lines = [...body.render(bar === 'always' ? width - 1 : width)];
         while (lines.length && !T.stripTerminalSequences(lines[0]).trim()) lines.shift();
@@ -635,13 +576,11 @@ export async function workbench({ pi: executable, paths, sessionDir }) {
         const end = lines.length - scroll, start = Math.max(0, end - page);
         const shown = lines.slice(start, end);
         if (bar !== 'always' && !(bar === 'auto' && scrolled && lines.length > page)) return [...top, ...shown];
-        // The scrollbar of Pi's fullscreen transcript, in the last column.
         const track = shown.length, size = Math.max(Math.min(2, track), Math.min(track, Math.round(track * track / lines.length)));
         const offset = lines.length === track ? 0 : Math.round(start / (lines.length - track) * (track - size));
         const cell = row => row >= offset && row < offset + size ? theme.fg('scrollbarThumb', '┃') : theme.fg('scrollbarTrack', '│');
         return [...top, ...shown.map((line, row) => `${T.truncateToWidth(line, width - 1, '', true)}${cell(row)}`)];
       },
-      /** Enter, `↑`/`↓`, and Space act on the preview only while no message is typed. */
       handleInput(data, empty) {
         if (keybindings.matches(data, 'app.tools.expand') || (empty && keybindings.matches(data, 'tui.select.confirm'))) {
           close();
@@ -656,14 +595,12 @@ export async function workbench({ pi: executable, paths, sessionDir }) {
           close();
           return true;
         }
-        // The scroll keys of Pi's fullscreen mode; a step counts lines up from the end.
         const half = Math.max(1, Math.floor(page / 2));
         const steps = { lineUp: 1, lineDown: -1, halfPageUp: half, halfPageDown: -half, pageUp: page - 1, pageDown: 1 - page, top: Infinity, bottom: -Infinity };
         const action = Object.keys(steps).find(name => keybindings.matches(data, `tui.altScreen.${name}`));
         const step = empty && keybindings.matches(data, 'tui.select.up') ? 1 : empty && keybindings.matches(data, 'tui.select.down') ? -1 : action ? steps[action] : 0;
         if (!step) return false;
         scroll = Math.max(0, scroll + step);
-        // As in Pi's `auto` mode, the scrollbar shows while scrolling and for a second after.
         scrolled = true;
         clearTimeout(hideBar);
         hideBar = setTimeout(() => { scrolled = false; ui.requestRender(); }, 1000);
@@ -683,16 +620,13 @@ export async function workbench({ pi: executable, paths, sessionDir }) {
     sending.set(session.id, settled);
     void settled.then(() => { if (sending.get(session.id) === settled) sending.delete(session.id); });
     try {
-      // The daemon has checked the recipient's acknowledgement.
       await pending;
       say(`Sent to ${named(session)}.`);
     } catch (error) { say(error.message, 'error'); }
   }
 
-  /** Opens Pi's session picker over all directories, newest first. */
   function pick(onPick) {
     const { SessionManager, SessionSelectorComponent } = pi;
-    // Pi lists its default directory by cwd, and a configured one as a whole.
     const configured = sessionDir === join(agentDir, 'sessions') ? undefined : sessionDir;
     const selector = new SessionSelectorComponent(
       (onProgress, signal) => SessionManager.list(process.cwd(), configured, onProgress, signal),
@@ -719,7 +653,6 @@ export async function workbench({ pi: executable, paths, sessionDir }) {
     editor.addToHistory(text);
     if (text === '/quit') return quit();
     if (text === '/resume') return pick(session => void openSession(session));
-    // A message goes to the previewed Session, or else to the one chosen with `@`; names are not looked up.
     if (text.startsWith('@')) {
       const target = pane ?? picked;
       if (!target || !`${text} `.startsWith(target.mention)) return say('Press @ on an empty input to choose a Session.', 'warning');
@@ -754,7 +687,6 @@ export async function workbench({ pi: executable, paths, sessionDir }) {
   process.stdout.write(ALT_SCREEN);
   ui.start();
   themeSync.applyFromSettings();
-  // Ages in rows move on, and working Sessions spin.
   let tick = 0;
   setInterval(() => {
     if (++tick % 125 === 0 || sessions.some(session => session.status === 'working')) ui.requestRender();

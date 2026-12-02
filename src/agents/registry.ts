@@ -1,4 +1,3 @@
-/** The Agents loaded in this process, shared across trees: who sees whom, how targets resolve, and how messages are addressed. */
 import type { ImageContent, Usage } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Truncation } from "../output.ts";
@@ -12,35 +11,24 @@ export const TREE_ENTRY = "pi-agents-tree";
 export type AgentState = "running" | "waiting" | "queued" | "idle";
 export type Delivery = "followUp" | "steer" | "write";
 
-/** An Agent loaded in this process: a root Session or an owned child Session. */
 export interface AgentNode {
 	id: string;
 	rootId: string;
-	/** The node whose tree this node sees: its root, or the Program its Agents belong to. */
 	scopeId: string;
 	ownerId?: string;
-	/** A Program that owns Agents; no Agent sees it, but the user sees it in the task panel and the task viewer. */
 	program?: boolean;
-	/** Whether a Program runs in the background. */
 	background?: boolean;
-	/** When a Program started. */
 	createdAt?: string;
-	/** What the replies of a Program's Agents and the Agents under them have cost since it started. */
 	spent?: Spend;
 	name(): string | undefined;
 	cwd(): string;
 	busy(): boolean;
-	/** Background work reported by this Session's extensions. */
 	extensionsBusy?(): boolean;
 	sessionFile(): string | undefined;
-	/** An Agent's current model, as `modelLabel` writes it. */
 	model?(): string | undefined;
 	agents: Agents;
-	/** An Agent's background Programs, which the task viewer lists. */
 	programs?: Programs;
-	/** Delivers a message to this node; used only for root Agents. */
 	receive(text: string, delivery: Delivery, messageId?: string, sender?: Sender, notice?: Notice): void;
-	/** A root Agent's turn was stopped: messages from other Agents become writes until the user's next input. */
 	stopped?: boolean;
 }
 
@@ -51,11 +39,8 @@ export interface Entry {
 	cwd: string;
 	state: AgentState;
 	sessionFile?: string;
-	/** When an owned Agent was spawned. */
 	createdAt?: string;
-	/** A root Agent loaded in another process. */
 	remote?: boolean;
-	/** The model a running root Agent in another process reports, as `modelLabel` writes it. */
 	model?: string;
 }
 
@@ -63,9 +48,7 @@ interface Shared {
 	scheduler: TreeScheduler;
 	nodes: Map<string, AgentNode>;
 	listeners?: Set<() => void>;
-	/** Work that keeps a tree busy, by the ID of its root. */
 	work?: Map<symbol, string>;
-	/** The other root Agents last listed, for short IDs shown to a root Agent. */
 	rootIds?: string[];
 }
 
@@ -73,7 +56,6 @@ const shared = ((globalThis as Record<symbol, unknown>)[Symbol.for("pi-agents:ru
 	scheduler: new TreeScheduler(),
 	nodes: new Map(),
 }) as Shared;
-// Child Sessions load their own copy of this module; keep shared state but adopt current methods.
 Object.setPrototypeOf(shared.scheduler, TreeScheduler.prototype);
 const listeners = shared.listeners ??= new Set();
 const work = shared.work ??= new Map();
@@ -81,7 +63,6 @@ const work = shared.work ??= new Map();
 export const nodes = shared.nodes;
 export const scheduler = shared.scheduler;
 
-/** Calls `listener` when an Agent's state or inputs change in any tree of this process. */
 export function onTreeChange(listener: () => void): () => void {
 	listeners.add(listener);
 	return () => listeners.delete(listener);
@@ -91,7 +72,6 @@ export function treeChanged(): void {
 	for (const listener of listeners) listener();
 }
 
-/** Keeps a tree busy until the returned function is called. */
 export function trackTreeWork(rootId: string): () => void {
 	const token = Symbol(rootId);
 	work.set(token, rootId);
@@ -101,7 +81,6 @@ export function trackTreeWork(rootId: string): () => void {
 	};
 }
 
-/** What replies cost: dollars, input and output tokens, and whether a reply had no price. */
 export interface Spend {
 	cost: number;
 	tokens: number;
@@ -114,28 +93,20 @@ export function addSpend(spend: Spend, usage: Usage): void {
 	if (usage.cost.total === 0 && usage.input + usage.output + usage.cacheRead + usage.cacheWrite > 0) spend.unpriced = true;
 }
 
-/** Adds a reply of an Agent owned by `ownerId` to the Programs above it. */
 export function addProgramSpend(ownerId: string, usage: Usage): void {
 	for (let node = shared.nodes.get(ownerId); node; node = node.ownerId === undefined ? undefined : shared.nodes.get(node.ownerId)) {
 		if (node.spent) addSpend(node.spent, usage);
 	}
 }
 
-/** The Programs a node runs, oldest first. */
 export function programsOf(node: AgentNode): AgentNode[] {
 	return [...shared.nodes.values()]
 		.filter((program) => program.program && program.ownerId === node.id)
 		.sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? ""));
 }
 
-/** An owned Agent or a Program in the user's view of a tree, with the work under it. */
 export type Task = { entry: Entry; owner: AgentNode; tasks: Task[] } | { program: AgentNode; tasks: Task[] };
 
-/**
- * The work under a node as the task panel and the task viewer show it, oldest first: its owned Agents, and
- * its Programs that run in the background or have Agents. A foreground Program without Agents shows only in
- * its caller's conversation.
- */
 export function tasksOf(node: AgentNode): Task[] {
 	const tasks: Array<{ at: string; task: Task }> = node.agents.owned().map((entry) => {
 		const loaded = shared.nodes.get(entry.id);
@@ -148,12 +119,10 @@ export function tasksOf(node: AgentNode): Task[] {
 	return tasks.sort((a, b) => a.at.localeCompare(b.at)).map(({ task }) => task);
 }
 
-/** Whether a task is live work: an Agent that is not idle, or a background Program. */
 export function taskLive(task: Task): boolean {
 	return "program" in task ? task.program.background === true : task.entry.state !== "idle";
 }
 
-/** The node's live work, with that under it. */
 export function liveWork(node: AgentNode): number {
 	const count = (tasks: Task[]): number => tasks.reduce((sum, task) => sum + Number(taskLive(task)) + count(task.tasks), 0);
 	return count(tasksOf(node));
@@ -193,13 +162,11 @@ export function rememberRoots(ids: string[]): void {
 	shared.rootIds = ids;
 }
 
-/** IDs of the Agents visible to an Agent with the given scope; a root Agent also sees the other roots. */
 export function visibleIds(scopeId: string, root: boolean): string[] {
 	const ids = treeEntries(scopeId).map((entry) => entry.id);
 	return root ? [...ids, ...(shared.rootIds ?? [])] : ids;
 }
 
-/** IDs of the Agents visible to `target`. */
 function recipientIds(target: Entry): string[] {
 	if (target.ownerId === undefined) return visibleIds(target.id, true);
 	const owner = shared.nodes.get(target.ownerId);
@@ -212,7 +179,6 @@ export interface TreeMetadata {
 	scopeId?: string;
 }
 
-/** Owner, root, and scope recorded in an owned Agent's Session. */
 export function treeMetadata(ctx: ExtensionContext): TreeMetadata | undefined {
 	let metadata: TreeMetadata | undefined;
 	for (const entry of ctx.sessionManager.getEntries()) {
@@ -221,11 +187,9 @@ export function treeMetadata(ctx: ExtensionContext): TreeMetadata | undefined {
 	return metadata;
 }
 
-/** Visible Agents of a scope, its root first, then owned Agents depth-first. */
 export function treeEntries(scopeId: string): Entry[] {
 	const root = shared.nodes.get(scopeId);
 	if (!root) return [];
-	// A Program's Agent heads its own scope; it stays owned, so messages to it go through its owner.
 	const owned = root.ownerId === undefined ? undefined : shared.nodes.get(root.ownerId)?.agents.owned().find((agent) => agent.id === root.id);
 	const entries: Entry[] = root.program ? [] : [owned ? { ...owned, ownerId: root.ownerId } : {
 		id: root.id,
@@ -280,7 +244,6 @@ export interface Notice {
 	images?: ImageContent[];
 }
 
-/** Delivers a message from `from`, or with `notice` a notification. */
 export function deliver(
 	from: { id: string; name?: string } | undefined,
 	target: Entry,
@@ -304,7 +267,6 @@ export function deliver(
 }
 
 export const MESSAGE_TAG = "agent-message";
-/** The result of work that ended because its caller or owner went offline, which it is told of when loaded again. */
 export const OFFLINE_RESULT = "Interrupted because you went offline.";
 const REPLY_NOTE = ' note="The sender does not see your answer; use send to reply"';
 // The note older messages carry.
@@ -331,7 +293,6 @@ export function messageText(from: { id: string; name?: string }, fromOwner: bool
 	return `${messageOpen(sender(from, ids))}${note}>\n${body}\n</${MESSAGE_TAG}>`;
 }
 
-/** The body of a message `messageText` made for `sender`, or undefined if `text` is not one. */
 export function messageBody(text: string, sender: Sender): string | undefined {
 	const open = messageOpen(sender);
 	const close = `\n</${MESSAGE_TAG}>`;
@@ -339,10 +300,6 @@ export function messageBody(text: string, sender: Sender): string | undefined {
 	return header && text.length >= header.length + close.length && text.endsWith(close) ? text.slice(header.length, -close.length) : undefined;
 }
 
-/**
- * `messageId` marks a message from a root Agent in another process, so it is added once; `user`
- * marks the user's input from the task viewer, `sender` the Agent that sent it, and `notice` a notification.
- */
 export function customMessage(text: string, delivery: Delivery, { messageId, user, sender, notice }: { messageId?: string; user?: boolean; sender?: Sender; notice?: Notice } = {}) {
 	return {
 		customType: MESSAGE_TYPE,
@@ -352,7 +309,6 @@ export function customMessage(text: string, delivery: Delivery, { messageId, use
 	};
 }
 
-/** The text, sender, and notice of a message `customMessage` made. */
 export function messageParts({ content, details }: { content: string | Array<{ type: string }>; details: { user?: boolean; sender?: Sender; results?: NotifiedResult[] } }) {
 	const parts = typeof content === "string" ? [{ type: "text", text: content }] : content;
 	const text = parts.flatMap((part) => part.type === "text" ? [(part as { text: string }).text] : []).join("\n");
@@ -368,7 +324,6 @@ export function receivedMessageIds(ctx: ExtensionContext): string[] {
 			: []);
 }
 
-/** Whether a tree has no live work: unended inputs, owned Agents' extension work, background Programs, or undelivered notifications. */
 export function treeIdle(rootId: string): boolean {
 	return shared.scheduler.outstanding(rootId) === 0 &&
 		![...work.values()].includes(rootId) &&

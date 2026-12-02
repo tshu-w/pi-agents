@@ -24,10 +24,6 @@ function captureSwitchSession(Runner) {
   };
 }
 
-/**
- * Holds the current Session's lock so one runtime uses a Session at a time.
- * An occupied Session is quarantined.
- */
 export default function lockExtension(pi, runtime = {}) {
   if (runtime.runner) captureSwitchSession(runtime.runner);
   const paths = statePaths();
@@ -123,7 +119,6 @@ export default function lockExtension(pi, runtime = {}) {
       }
       reopen = { file, value: savePending(file, id, lock) };
       blocked = 'Switching to the latest Session';
-      // Switch again later so a cancellation releases the lock.
       scheduleReopen(ctx);
       return { cancel: true };
     } catch (error) {
@@ -136,7 +131,6 @@ export default function lockExtension(pi, runtime = {}) {
     alive = false;
     if (runtime.stop) await runtime.stop(ctx);
     if (event.reason === 'reload') {
-      // Cancel the old continuation and release its unclaimed target lock.
       if (reopen) discardPending(reopen.file, reopen.value);
       reopen = undefined;
       return;

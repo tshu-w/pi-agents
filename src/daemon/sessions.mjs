@@ -16,17 +16,10 @@ async function readMarks(file) {
   return {};
 }
 
-/** Session files outside the session directory that the daemon has seen running. */
 export async function markedFiles(paths) {
   return Object.values(await readMarks(paths.workbench)).flatMap(mark => mark.sessionFile ?? []);
 }
 
-/**
- * The daemon's view of root Sessions: live state reported by running Sessions, and per Session
- * its last finished turn, the last turn the user has seen, and whether the workbench lists it,
- * and where its file is when outside `sessionDir`, kept in `paths.workbench`. A Session with no
- * marks counts as seen.
- */
 export async function createSessions(paths, sessionDir) {
   const marks = await readMarks(paths.workbench);
   const live = new Map();
@@ -50,7 +43,6 @@ export async function createSessions(paths, sessionDir) {
   function finished(id, turn) {
     const mark = marks[id] ??= {};
     if (mark.last && mark.last.at >= turn.at) return false;
-    // Another Agent's turn that went well and was answered leaves nothing for the user.
     const quiet = turn.by === 'agent' && turn.replied === true && turn.failed !== true;
     mark.last = { at: turn.at, failed: turn.failed === true, ...(quiet ? { quiet } : {}) };
     return true;
@@ -59,12 +51,7 @@ export async function createSessions(paths, sessionDir) {
   const unseen = mark => mark?.last && !mark.last.quiet && (mark.seen ?? 0) < mark.last.at;
 
   return {
-    /**
-     * Records the state a running Session reports; a turn that ends while attached is seen.
-     * A Session that runs without a terminal, as the workbench and wakes start it or after a detach, stays listed.
-     */
     update(state) {
-      // Pi saves a new Session only after its first reply; until then the first report dates it.
       live.set(state.id, { ...state, since: live.get(state.id)?.since ?? new Date().toISOString() });
       let changed = state.turn ? finished(state.id, state.turn) : false;
       if (state.sessionFile && relative(sessionDir, state.sessionFile).startsWith('..') && marks[state.id]?.sessionFile !== state.sessionFile) {
@@ -82,24 +69,20 @@ export async function createSessions(paths, sessionDir) {
       }
       if (changed) save();
     },
-    /** Forgets a Session that stopped; one that stopped without saying so has failed. */
     end(id, { abnormal = false } = {}) {
       live.delete(id);
       if (abnormal && finished(id, { at: Date.now(), failed: true })) save();
     },
-    /** Lists a Session in the workbench, as when the user opens it there. */
     show(id) {
       (marks[id] ??= {}).listed = true;
       save();
     },
-    /** Marks a Session's last turn seen, as when the user previews it. */
     see(id) {
       const mark = marks[id];
       if (!mark?.last || (mark.seen ?? 0) >= mark.last.at) return;
       mark.seen = mark.last.at;
       save();
     },
-    /** Removes a Session from the workbench list and clears its unseen turn; its file stays. */
     hide(id) {
       const mark = marks[id];
       if (!mark) return;
@@ -109,16 +92,13 @@ export async function createSessions(paths, sessionDir) {
       save();
     },
     files,
-    /** Root Sessions the workbench lists: running ones, listed ones, ones with an unseen turn, and main Agents, named by `main`. */
     async list({ signal } = {}) {
       const ids = new Set(live.keys());
       for (const [id, mark] of Object.entries(marks)) {
         if (mark.listed || unseen(mark)) ids.add(id);
       }
-      // Running Sessions report their own metadata; skip reparsing their growing files.
       const running = new Set(await Promise.all([...live.values()].flatMap(state => state.sessionFile ? [realPath(state.sessionFile)] : [])));
       const records = await discoverRoots(sessionDir, { extraFiles: files(), ids, skip: running, signal });
-      // By real path, as main.json and a record may name one file by different paths.
       const mains = new Map(Object.entries(readMains(paths.mainSession)).map(([name, file]) => [canonicalPath(resolve(file)), name]));
       const recorded = new Set(await Promise.all(records.map(record => realPath(record.sessionFile))));
       for (const file of mains.keys()) {

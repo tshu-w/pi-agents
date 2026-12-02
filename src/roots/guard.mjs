@@ -3,13 +3,11 @@ import { closeSync, openSync, readFileSync, readSync, writeFileSync } from 'node
 import { acquireLock, canonicalPath, SessionOccupiedError } from './locks.mjs';
 import { resolvePath } from './paths.mjs';
 
-/** The ID in a Session file's header. */
 export function readSessionId(path) {
   const header = readSessionHeader(path);
   return typeof header?.id === 'string' ? header.id : undefined;
 }
 
-/** A Session file's header, its first parseable entry. Reads only up to that entry. */
 export function readSessionHeader(path) {
   let fd;
   try { fd = openSync(path, 'r'); }
@@ -17,7 +15,6 @@ export function readSessionHeader(path) {
   try {
     let rest = Buffer.alloc(0);
     for (;;) {
-      // Grow reads with an unfinished line so long lines stay linear.
       const chunk = Buffer.alloc(Math.max(65536, rest.length));
       const bytes = readSync(fd, chunk);
       const data = Buffer.concat([rest, chunk.subarray(0, bytes)]);
@@ -35,12 +32,10 @@ export function readSessionHeader(path) {
 
 const installed = Symbol.for('pi-agents.guard');
 
-/** Releases the locks a Session in this process holds, so that another process can open it. */
 export function releaseSession(sm) {
   Object.getPrototypeOf(sm)[installed]?.release(sm);
 }
 
-/** Patches Pi's Session classes so every persisted Session holds its locks. Idempotent across /reload. */
 export function installGuard({ SessionManager, AgentSession, AgentSessionRuntime, parseSessionEntries, stateDir }) {
   const p = SessionManager.prototype;
   if (Object.hasOwn(p, installed)) return p[installed];
@@ -142,7 +137,6 @@ export function installGuard({ SessionManager, AgentSession, AgentSessionRuntime
       } finally {
         if (parent) {
           parent.borrow = undefined;
-          // Import reservations protect the copy; the opened manager now owns it.
           for (const resource of parent.reserved.values()) drop(resource);
           parent.reserved.clear();
         }
@@ -157,7 +151,6 @@ export function installGuard({ SessionManager, AgentSession, AgentSessionRuntime
       let result;
       try {
         const sourcePath = resolvePath(source);
-        // Fork history is a read-only snapshot; the source runtime may stay open.
         const entries = parseSessionEntries(readFileSync(sourcePath, 'utf8')).filter(Boolean);
         if (entries[0]?.type !== 'session' || typeof entries[0].id !== 'string') throw new Error(`Cannot fork: invalid session: ${sourcePath}`);
         // Native forkFrom writes before constructing its manager. Create the native

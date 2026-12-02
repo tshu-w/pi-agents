@@ -7,7 +7,6 @@ const MAX_BYTES = 1024 * 1024;
 const RPC_MAX_BYTES = 256 * 1024 * 1024;
 const MAX_SOCKET_PATH_BYTES = 103;
 const MAX_PENDING = 64;
-// Each running Pi keeps a stream open to the daemon.
 const MAX_CONNECTIONS = 1024;
 const TIMEOUT_MS = 10000;
 
@@ -83,7 +82,6 @@ function encode(value, limit = MAX_BYTES) {
 
 const streamLimit = role => role === 'rpc' || role === 'print' ? RPC_MAX_BYTES : MAX_BYTES;
 
-// Consume exactly one bounded JSONL frame; never dispatch additional requests.
 function readFrame(socket, done) {
   let chunks = [], size = 0, finished = false;
   function finish(error, value) {
@@ -109,9 +107,7 @@ function readFrame(socket, done) {
   socket.on('end', () => finish(fault('INVALID_FRAME', 'Connection ended before a complete JSONL frame')));
 }
 
-// JSONL messages after a stream's opening frame.
 function readLines(socket, onLine, onInvalid, limit) {
-  // An unfinished line is kept as chunks, so each byte is scanned once.
   let pending = [], size = 0;
   socket.on('data', chunk => {
     let start = 0;
@@ -183,9 +179,6 @@ export async function listenPrivate(server, socketPath) {
 }
 
 /**
- * FIFO by default. Handlers receive a connection-lifetime signal, not an acceptance rollback.
- * `stream` takes over the connections that open a stream; they keep the server from being idle. It may
- * refuse a stream by throwing; its result joins the acceptance, which reaches the client before anything it sends.
  * @param {string} socketPath
  * @param {{ status: Function, accept: Function, stream?: Function, serialize?: boolean }} handlers
  */
@@ -213,7 +206,6 @@ export async function listen(socketPath, { status, accept, stream, serialize = t
       queued.delete(socket);
     }
     socket.on('error', () => { disconnect(); socket.destroy(); });
-    // Bounds reading the request; the handler bounds its own work.
     const timer = setTimeout(() => { disconnect(); socket.destroy(); }, TIMEOUT_MS);
     socket.on('close', () => { disconnect(); clearTimeout(timer); clients.delete(socket); streams.delete(socket); lastActivity = Date.now(); });
     function respond(error, result) {
@@ -256,7 +248,6 @@ export async function listen(socketPath, { status, accept, stream, serialize = t
           if (input.action === 'status') return status({ signal });
           return accept(input.message, { signal, ...(input.launch ? { launch: input.launch } : {}) });
         });
-        // Cancelling a queued response must not let later requests bypass its predecessor.
         if (serialized) queue = invocation.catch(() => {});
         invocation.then(resolve, reject).finally(() => { pending--; lastActivity = Date.now(); });
       });
@@ -269,7 +260,6 @@ export async function listen(socketPath, { status, accept, stream, serialize = t
   server.maxConnections = MAX_CONNECTIONS;
   await listenPrivate(server, socketPath);
   return {
-    // Retiring daemons drain request acknowledgements before disconnecting long-lived streams.
     closeIfDrained() {
       if (pending || [...clients.keys()].some(socket => !streams.has(socket))) return;
       return this.close();
@@ -301,7 +291,6 @@ export async function listen(socketPath, { status, accept, stream, serialize = t
 }
 
 /**
- * No retries. Timeout/cancellation of deliver always reports uncertainDelivery.
  * @param {string} socketPath
  * @param {object} input
  * @param {{ signal?: AbortSignal, timeoutMs?: number }} [options]
@@ -350,10 +339,6 @@ export async function request(socketPath, input, { signal, timeoutMs = TIMEOUT_M
   });
 }
 
-/**
- * Opens a stream: resolves once the server accepts it, then passes each message to `onMessage`
- * and calls `onClose` when the connection ends.
- */
 export function openStream(socketPath, input, { onMessage, onClose }) {
   socketPath = resolve(socketPath);
   validateSocketPath(socketPath);
@@ -381,7 +366,6 @@ export function openStream(socketPath, input, { onMessage, onClose }) {
         result: response.result,
         send(message) { if (!socket.destroyed && !socket.writableEnded) socket.write(encode(message, streamLimit(input.role))); },
         close() { socket.destroy(); },
-        /** Closes once what was sent has been written and the server has closed too, or after `timeoutMs`. */
         end(timeoutMs) {
           return new Promise(resolve => {
             if (socket.closed) return resolve();

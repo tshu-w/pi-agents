@@ -16,7 +16,6 @@ export interface SendOptions {
 	timeout?: number;
 }
 
-/** What `agent()` and its handles do on the host. */
 export interface ProgramAgentHost {
 	create(id: string, name: string, options: AgentOptions): Promise<void>;
 	send(id: string, message: string, options: SendOptions): Promise<unknown>;
@@ -55,7 +54,6 @@ export function withAgentPrefix(code: string): string {
 	return `${agentPrefix()}${code}`;
 }
 
-/** Globals behind `agent()`. A handle's calls wait for its Agent to be created; `track` records each `send()`. */
 export function agentGlobals(host: ProgramAgentHost, track: CallTracker): CodemodeTool[] {
 	const created = new Map<string, Promise<void>>();
 	const names = new Map<string, string>();
@@ -77,7 +75,6 @@ export function agentGlobals(host: ProgramAgentHost, track: CallTracker): Codemo
 			spread: true,
 			execute: async (args) => {
 				const [id, message, options] = args as [string, string, SendOptions | undefined];
-				// Recorded from the start, so a send whose Agent fails to be created shows too.
 				const end = track(`agent ${names.get(id) ?? id}`, JSON.stringify(message) ?? "");
 				try {
 					await ready(id);

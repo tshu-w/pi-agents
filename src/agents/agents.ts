@@ -92,9 +92,7 @@ export interface InputRecord {
 	id: string;
 	state: "queued" | "running" | Outcome;
 	result?: string;
-	/** The value submitted with `submit_result`, for an input with a schema. */
 	value?: unknown;
-	/** Ended because its owner went offline. */
 	offline?: boolean;
 }
 
@@ -123,8 +121,6 @@ function childSessionDirectory(cwd: string, currentCwd: string, currentSessionDi
 function writePreparedSession(sessionManager: SessionManager): string {
 	const sessionFile = sessionManager.getSessionFile()!;
 	mkdirSync(path.dirname(sessionFile), { recursive: true });
-	// SessionManager flushes itself once it holds an assistant message (a forked context);
-	// otherwise write the prepared entries so the Session can be reopened.
 	if (!existsSync(sessionFile)) {
 		const entries = [sessionManager.getHeader(), ...sessionManager.getEntries()];
 		writeFileSync(sessionFile, `${entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`, { flag: "wx" });
@@ -157,7 +153,6 @@ function lastAnswer(session: AgentSession, before: number): { outcome: Outcome; 
 	return { outcome: "completed", result: text };
 }
 
-/** Takes this extension's messages out of the agent queues. */
 export function takeQueued(agent: AgentSession["agent"]) {
 	// peekQueuedMessages returns one message in one-at-a-time mode; read the queues whole.
 	const queues = agent as unknown as Record<"steeringQueue" | "followUpQueue", { messages: QueuedMessage[] }>;
@@ -171,7 +166,6 @@ export function takeQueued(agent: AgentSession["agent"]) {
 	return [...steering, ...followUps].filter(ours);
 }
 
-/** Whether a steer, which this turn must take in before its next model call, waits in the agent's queue; a write does not count. */
 export function steerQueued(agent: AgentSession["agent"] | undefined): boolean {
 	if (!agent) return false;
 	const queue = (agent as unknown as { steeringQueue: { messages: QueuedMessage[] } }).steeringQueue.messages;
@@ -187,11 +181,8 @@ function ended(input: InputRecord): boolean {
 
 interface Input {
 	text: string;
-	/** The user's input from the task viewer. */
 	user?: boolean;
-	/** How the user sent it, which the viewer shows while it is queued. */
 	delivery?: "followUp" | "steer";
-	/** The Agent that sent it. */
 	sender?: Sender;
 	notice?: Notice;
 	record?: InputRecord;
@@ -199,9 +190,7 @@ interface Input {
 	schema?: unknown;
 	submitted?: { value: unknown };
 	done?: Deferred;
-	/** Ended by the owner's abort, so the owner is not notified. */
 	silent?: boolean;
-	/** The user's input sent while a turn stopped; it waits for the next turn without starting one. */
 	held?: boolean;
 }
 
@@ -209,17 +198,12 @@ type Message = Pick<Input, "text" | "user" | "sender" | "notice">;
 
 interface Turn {
 	inputs: Input[];
-	/** Notifications of queued inputs an abort ended while the turn ran; they are sent with the turn's. */
 	withheld: InputRecord[];
-	/** Messages that joined after the turn started and still need delivery. */
 	pending: Message[];
 	abort: AbortController;
 	started: boolean;
-	/** Whether the turn holds a scheduler slot. */
 	slot: boolean;
-	/** When the turn got its slot, in milliseconds. */
 	since?: number;
-	/** What the turn's replies have cost. */
 	spent: Spend;
 	finished: boolean;
 	done: Deferred;
@@ -238,11 +222,8 @@ interface Owned {
 	session?: AgentSession;
 	loading?: Promise<AgentSession>;
 	prepared?: Prepared;
-	/** Its turn was stopped: messages from other Agents become writes until its owner's or user's next input. */
 	stopped?: boolean;
-	/** Each input as last written to the owner's Session; set once the Agent's metadata is written. */
 	persisted?: Map<string, string>;
-	/** The run of its last turn, which an abandoned turn leaves going on its Session. */
 	running?: Promise<void>;
 }
 
@@ -260,11 +241,8 @@ export interface WaitOutcome {
 	pending: AgentRecord[];
 }
 
-/** The Agents owned by one loaded Agent. */
 export class Agents {
-	/** Waits in progress that keep this Agent's turn `waiting`. */
 	waiting = 0;
-	/** The notifications held by the waits in progress. */
 	private held: Held[] = [];
 	private agents = new Map<string, Owned>();
 	private change = deferred();
@@ -277,7 +255,6 @@ export class Agents {
 		private agentDir: string,
 		private limits: Limits,
 		private extensions: string[],
-		/** Agents of a Program: kept in memory only, with results returned by `request()` and no notifications. */
 		private program = false,
 	) {}
 
@@ -296,12 +273,10 @@ export class Agents {
 		}));
 	}
 
-	/** Whether an owned Agent has a turn or queued inputs. */
 	live(): boolean {
 		return [...this.agents.values()].some((agent) => agent.turn !== undefined || agent.queue.length > 0);
 	}
 
-	/** An owned Agent's state, its inputs pending behind its current or next turn, when its turn got a slot, and what the turn has cost. */
 	counts(id: string): { state: AgentState; pending: number; since?: number; spent?: Spend } | undefined {
 		const agent = this.agents.get(id);
 		if (!agent) return undefined;
@@ -314,7 +289,6 @@ export class Agents {
 		return (nodes.get(agent.record.id)?.agents.waiting ?? 0) > 0 ? "waiting" : "running";
 	}
 
-	/** An owned Agent's loaded Session, or its saved messages while it is not loaded. */
 	conversation(id: string): {
 		session?: AgentSession;
 		messages: AgentSession["messages"];
@@ -336,18 +310,10 @@ export class Agents {
 		return { messages: context?.messages ?? [], cwd: record.cwd, model: context?.model ?? undefined, thinkingLevel: context?.thinkingLevel };
 	}
 
-	/**
-	 * Sends the user's input to an owned Agent, as from Pi's editor: it has no sender header and no
-	 * result. `steer` joins the current turn, or starts one when the Agent is idle.
-	 */
 	prompt(id: string, text: string, delivery: "followUp" | "steer"): void {
 		this.add(this.agent(id), { text, user: true, delivery, permit: this.reserve() }, delivery);
 	}
 
-	/**
-	 * The user's inputs an owned Agent has not received, steers first, as Pi lists its queued messages. `withdraw` takes
-	 * them out, as Pi's abort takes its queued messages back to the editor; `abortAgent` follows it.
-	 */
 	userQueue(id: string, withdraw = false): Array<{ text: string; delivery: "followUp" | "steer" }> {
 		const agent = this.agents.get(id);
 		if (!agent) return [];
@@ -361,7 +327,6 @@ export class Agents {
 		const steering = queue?.filter(user) ?? [];
 		const joined = [...pending.map(({ text }) => text), ...steering.map((message) => messageParts(message as Parameters<typeof messageParts>[0]).text)];
 		if (withdraw && queued.length + joined.length > 0) {
-			// A steer that joined the turn ends with its input; the user's inputs differ only in their text.
 			const ending = [...queued];
 			for (const text of joined) {
 				const input = turn!.inputs.find((input) => input.user && input.text === text && !ending.includes(input));
@@ -377,7 +342,6 @@ export class Agents {
 			this.end(agent, ending, "aborted", "");
 			this.changed();
 		}
-		// A user's input joins a started turn only as a steer.
 		const inputs = [
 			...queued.map(({ text, delivery }) => ({ text, delivery: delivery! })),
 			...joined.map((text) => ({ text, delivery: "steer" as const })),
@@ -385,18 +349,15 @@ export class Agents {
 		return [...inputs.filter(({ delivery }) => delivery === "steer"), ...inputs.filter(({ delivery }) => delivery === "followUp")];
 	}
 
-	/** Loads an owned Agent's Session without starting a turn. */
 	open(id: string): Promise<AgentSession> {
 		return this.load(this.agent(id));
 	}
 
-	/** Stops an owned Agent's current turn and withdraws its queued inputs. */
 	async abortAgent(id: string): Promise<boolean> {
 		const agent = this.agents.get(id);
 		return agent ? this.abort(agent) : false;
 	}
 
-	/** Resolves a visible target that this Agent owns. */
 	ownedTarget(target: string): Owned {
 		const entry = resolveTarget(this.self.scopeId, target);
 		const agent = this.agents.get(entry.id);
@@ -404,7 +365,6 @@ export class Agents {
 		return agent;
 	}
 
-	/** IDs of the Agents visible to this Agent. */
 	ids(): string[] {
 		return visibleIds(this.self.scopeId, this.self.ownerId === undefined);
 	}
@@ -424,7 +384,6 @@ export class Agents {
 		return { record: agent.record, queued };
 	}
 
-	/** Creates an idle Agent; `id` sets its ID. */
 	create(request: Omit<SpawnRequest, "message">, id?: string): Owned {
 		const name = request.name.trim();
 		const existing = [...this.agents.values()].find((agent) => agent.record.name === name);
@@ -446,11 +405,6 @@ export class Agents {
 		return agent;
 	}
 
-	/**
-	 * Sends an input from the owner, `from` as its text names it, and resolves when it ends. With a schema, the Agent must call
-	 * `submit_result` with a matching value, which becomes the input's `value`; `text` tells it so.
-	 * An input not ended within `timeoutMs` is aborted alone, and `timedOut` is set.
-	 */
 	async request(id: string, text: string, delivery: "followUp" | "steer", from: Sender, schema?: unknown, timeoutMs?: number): Promise<{ record: InputRecord; timedOut: boolean }> {
 		const agent = this.agent(id);
 		const input: Input = { text, sender: from, permit: this.reserve(), record: this.newRecord(agent), done: deferred() };
@@ -470,7 +424,6 @@ export class Agents {
 		return { record: input.record!, timedOut: stopping !== undefined && input.record!.state === "aborted" };
 	}
 
-	/** Records a value from `submit_result` for the Agent's current input with a schema. */
 	submit(id: string, value: unknown): void {
 		const input = this.agents.get(id)?.turn?.inputs.find((candidate) => candidate.schema !== undefined);
 		if (!input) throw new Error("No current input asks for a result.");
@@ -488,16 +441,11 @@ export class Agents {
 			this.write(agent, text, options.sender, options.notice);
 			return { queued: false };
 		}
-		// Notifications keep their owner informed even at the input limit.
 		const permit = options.notice ? undefined : this.reserve();
 		const input: Input = { text, sender: options.sender, notice: options.notice, permit, record: options.fromOwner && !options.notice ? this.newRecord(agent) : undefined };
 		return { queued: this.add(agent, input, delivery) };
 	}
 
-	/**
-	 * Waits until `targets`, or the Agents with pending inputs, have none; a steer ends it early. Their notifications
-	 * are held until it ends, then delivered as one.
-	 */
 	async wait(targets: Owned[] | undefined, timeoutSeconds: number, signal?: AbortSignal, steered?: () => boolean): Promise<WaitOutcome> {
 		const unique = [...new Set(targets ?? [...this.agents.values()])].filter((agent) => this.pending(agent));
 		if (unique.length === 0) return { end: "nothing", pending: [] };
@@ -518,18 +466,12 @@ export class Agents {
 		}
 	}
 
-	/**
-	 * Stops the current turn and withdraws queued inputs; returns whether there was anything to stop.
-	 * A turn that has not stopped by `deadline` is abandoned: its inputs end as aborted, and this throws.
-	 * `silent` marks an abort by the owner, which is not notified of the inputs it ends.
-	 */
 	async abort(agent: Owned, { silent = false, deadline = Date.now() + SHUTDOWN_TIMEOUT_MS } = {}): Promise<boolean> {
 		const turn = agent.turn;
 		if (!turn && agent.queue.length === 0) return false;
 		if (silent) {
 			const inputs = [...agent.queue, ...(turn?.inputs ?? [])];
 			for (const input of inputs) input.silent = true;
-			// The owner is not told of them, even if its process exits before the turn stops.
 			this.settle(inputs.flatMap((input) => input.record ? [input.record] : []));
 		}
 		this.end(agent, agent.queue.splice(0), "aborted", "", { withhold: turn?.withheld });
@@ -538,7 +480,6 @@ export class Agents {
 		return true;
 	}
 
-	/** Ends one input as aborted: withdraws it if queued, or else stops its turn, as `abort` does. */
 	private async cancel(agent: Owned, input: Input): Promise<void> {
 		const index = agent.queue.indexOf(input);
 		if (index !== -1) {
@@ -550,7 +491,6 @@ export class Agents {
 		}
 	}
 
-	/** Stops a turn; one that has not stopped by `deadline` is abandoned: its inputs end as aborted, and this throws. */
 	private async stop(agent: Owned, turn: Turn, deadline: number): Promise<void> {
 		agent.stopped = true;
 		turn.abort.abort();
@@ -569,7 +509,6 @@ export class Agents {
 	}
 
 	restore(ctx: ExtensionContext): void {
-		// An Agent's metadata, then one entry per input change; older Sessions hold full records with their inputs.
 		const records = new Map<string, AgentRecord>();
 		for (const entry of ctx.sessionManager.getEntries()) {
 			if (entry.type !== "custom") continue;
@@ -599,7 +538,6 @@ export class Agents {
 		}
 	}
 
-	/** Reports the inputs that ended because this Agent went offline in one notification, as a write. */
 	reportOffline(): void {
 		if (this.program) return;
 		const inputs = readMailbox(this.self.id).outbox;
@@ -607,7 +545,6 @@ export class Agents {
 		const ids = this.ids();
 		const notices = inputs.map(({ id, agentId, name }) => {
 			const short = shortId(agentId, ids);
-			// An input that ended before, whose notification a wait held, keeps its result.
 			const input = this.agents.get(agentId)?.record.inputs.find((candidate) => candidate.id === id);
 			if (!input || input.offline) {
 				return { text: `<${RESULT_TAG} name="${name}" id="${short}" status="aborted">\n${OFFLINE_RESULT}\n</${RESULT_TAG}>`, result: { name, id: short, status: "aborted", body: OFFLINE_RESULT } };
@@ -622,7 +559,6 @@ export class Agents {
 		updateMailbox(this.self.id, (mailbox) => { mailbox.outbox = []; });
 	}
 
-	/** Takes the Agents offline; aborting and shutting down share one timeout, after which work is abandoned and this throws. */
 	async shutdown(): Promise<void> {
 		this.closing = true;
 		const deadline = Date.now() + SHUTDOWN_TIMEOUT_MS;
@@ -641,7 +577,6 @@ export class Agents {
 		const closed = await Promise.allSettled(agents.map(async (agent) => {
 			const loading = agent.loading;
 			if (!agent.session && loading && !await settlesBy(loading, deadline)) {
-				// A Session that loads after the timeout is closed once it does, and its locks are released if it fails.
 				void loading.then((late) => close(agent, late).catch(() => {}), () => {
 					if (agent.prepared) releaseSession(agent.prepared.sessionManager);
 				});
@@ -666,7 +601,6 @@ export class Agents {
 			void session.sendCustomMessage(message, { triggerTurn: false });
 			return;
 		}
-		// Loading an idle Agent does not start a turn.
 		void this.load(agent).then(
 			(loaded) => loaded.sendCustomMessage(message, { triggerTurn: false }),
 			(error) => console.warn(`[pi-agents] write to ${agent.record.id} failed: ${error instanceof Error ? error.message : String(error)}`),
@@ -682,16 +616,13 @@ export class Agents {
 		return queued;
 	}
 
-	/** A steer joins the current turn; other inputs queue. Returns whether the input waits for a slot. */
 	private add(agent: Owned, input: Input, delivery: "followUp" | "steer"): boolean {
-		// As in Pi, the user's input while a turn stops stays queued for the next turn, and the turn stays stopped.
 		if (input.user && agent.turn?.abort.signal.aborted) {
 			input.held = true;
 			agent.queue.push(input);
 			this.changed();
 			return false;
 		}
-		// While stopped, other senders' messages become writes, so this is the owner's or user's next input.
 		agent.stopped = false;
 		if (delivery !== "steer" || !agent.turn) return this.enqueue(agent, input);
 		this.join(agent, agent.turn, input);
@@ -715,7 +646,6 @@ export class Agents {
 		if (agent.turn || agent.running || this.closing) return;
 		const head = agent.queue.find((input) => !input.held);
 		if (!head) return;
-		// Held steers go with the next turn, after its first input, as Pi delivers queued steers with its next run.
 		const steers = agent.queue.filter((input) => input.held && input.delivery === "steer");
 		agent.queue = agent.queue.filter((input) => input !== head && !steers.includes(input));
 		for (const input of agent.queue) input.held = false;
@@ -755,7 +685,6 @@ export class Agents {
 					...turn.pending.splice(0),
 					...leftover.flatMap((message) => message.details.delivery === "write" ? [] : [messageParts(message)]),
 				];
-				// An input with a schema that the turn answered without a submission gets one reminder.
 				if (batch.length === 0 && !reminded && turn.inputs.some((input) => input.schema !== undefined && !input.submitted) && lastAnswer(session, before).outcome === "completed") {
 					reminded = true;
 					batch = [{ text: `You have not called \`${SUBMIT_RESULT_TOOL_NAME}\` yet. Call it with a \`value\` that matches the JSON Schema.` }];
@@ -770,7 +699,6 @@ export class Agents {
 		}
 	}
 
-	/** Ends a turn once: when it returns, or when an abort abandons it. */
 	private finish(agent: Owned, turn: Turn, answer: { outcome: Outcome; result: string }): void {
 		if (turn.finished) return;
 		turn.finished = true;
@@ -782,10 +710,6 @@ export class Agents {
 		this.pump(agent);
 	}
 
-	/**
-	 * Ends inputs together; those that end with the same state and result share one notification. `withhold` collects
-	 * their notifications instead, and `withheld` adds notifications collected before.
-	 */
 	private end(agent: Owned, inputs: Input[], outcome: Outcome, result: string, { withhold, withheld = [] }: { withhold?: InputRecord[]; withheld?: InputRecord[] } = {}): void {
 		const notices: InputRecord[] = [];
 		const silenced: InputRecord[] = [];
@@ -825,11 +749,9 @@ export class Agents {
 		for (const records of answers.values()) this.notifyLater(agent, records);
 	}
 
-	/** Notifies the owner of inputs that ended with the same state and result. */
 	private notifyLater(agent: Owned, records: InputRecord[]): void {
 		if (this.program) return;
 		const record = records[0]!;
-		// The tree stays busy until the notification is delivered.
 		const release = trackTreeWork(this.self.rootId);
 		queueMicrotask(() => {
 			try {
@@ -838,7 +760,6 @@ export class Agents {
 				const id = shortId(agent.record.id, this.ids());
 				const text = `<${RESULT_TAG} name="${agent.record.name}" id="${id}" status="${record.state}">\n${kept}\n</${RESULT_TAG}>${notice ? `\n\n${notice}` : ""}`;
 				const result = { name: agent.record.name, id, status: record.state, body: kept, ...(notice && { notice }), ...details };
-				// A held notification leaves the outbox once a wait delivers it.
 				const settle = () => this.settle(records);
 				if (!hold(this.held, agent.record.id, { text, result, settle }) && this.notify(text, { results: [result] })) settle();
 			} finally {
@@ -847,7 +768,6 @@ export class Agents {
 		});
 	}
 
-	/** Delivers a notification to this Agent as a steer; returns whether it was delivered. */
 	notify(text: string, notice: Notice): boolean {
 		try {
 			deliver(undefined, { id: this.self.id, name: this.self.name(), ownerId: this.self.ownerId, cwd: "", state: "running" }, "steer", text, notice);
@@ -858,10 +778,6 @@ export class Agents {
 		}
 	}
 
-	/**
-	 * Runs `work` while an owned caller gives up its slot, and takes one again before returning.
-	 * `waiting` marks the caller as waiting meanwhile.
-	 */
 	async whileSuspended<T>(work: () => Promise<T>, signal?: AbortSignal, waiting = false): Promise<T> {
 		const suspended = this.self.ownerId !== undefined && scheduler.suspend(this.self.rootId, this.self.id);
 		if (waiting) this.markWaiting(1);
@@ -881,7 +797,6 @@ export class Agents {
 	private agent(id: string): Owned {
 		const agent = this.agents.get(id);
 		if (!agent) throw new Error(`Agent ${id} is not owned by ${this.self.id}.`);
-		// Inputs after shutdown would never run.
 		if (this.closing) throw new Error(`Agent ${label(agent.record, this.ids())} is offline.`);
 		return agent;
 	}
@@ -893,12 +808,10 @@ export class Agents {
 	private newRecord(agent: Owned): InputRecord {
 		const record: InputRecord = { id: `${agent.record.id}:${agent.record.inputs.length + 1}`, state: "queued" };
 		agent.record.inputs.push(record);
-		// Kept until its notification is delivered, so that an owner that went offline learns of it when loaded again.
 		if (!this.program) updateMailbox(this.self.id, (mailbox) => { mailbox.outbox.push({ id: record.id, agentId: agent.record.id, name: agent.record.name }); });
 		return record;
 	}
 
-	/** Forgets inputs that need no notification on the owner's next load. */
 	private settle(records: InputRecord[]): void {
 		if (this.program || records.length === 0) return;
 		updateMailbox(this.self.id, (mailbox) => {
@@ -937,7 +850,6 @@ export class Agents {
 		treeChanged();
 	}
 
-	/** Creates the Session of a root Agent the caller does not own; a message to it starts it. */
 	disown(request: Omit<SpawnRequest, "message" | "context">): { id: string; name: string } {
 		const ctx = this.ctx;
 		const name = request.name.trim();
@@ -955,7 +867,6 @@ export class Agents {
 		try {
 			writePreparedSession(sessionManager);
 		} finally {
-			// The Session runs in a process of its own.
 			releaseSession(sessionManager);
 		}
 		return { id: sessionManager.getSessionId(), name };
@@ -994,7 +905,6 @@ export class Agents {
 			parentSession: ctx.sessionManager.getSessionFile(),
 		});
 		try {
-			// Each of a Program's Agents heads its own scope, so it sees only itself and the Agents under it.
 			const scopeId = this.program ? sessionManager.getSessionId() : this.self.scopeId;
 			sessionManager.appendCustomEntry(TREE_ENTRY, { rootId: this.self.rootId, ownerId: this.self.id, scopeId } satisfies TreeMetadata);
 			sessionManager.appendSessionInfo(name);
@@ -1011,7 +921,6 @@ export class Agents {
 			}
 			return { sessionManager: persistPreparedSession(sessionManager, cwd), model, thinkingLevel };
 		} finally {
-			// The reopened manager holds the locks while the Agent is online.
 			releaseSession(sessionManager);
 		}
 	}
@@ -1048,7 +957,6 @@ export class Agents {
 				}
 			};
 			sync();
-			// The owner connects MCP servers; handling this event keeps those registered here unconnected.
 			child.on("mcp_servers_change", () => {});
 			child.on("before_agent_start", (event) => {
 				sync();
@@ -1068,7 +976,6 @@ export class Agents {
 			agentDir: this.agentDir,
 			settingsManager,
 			noExtensions: true,
-			// The owner's ways to reach MCP tools: `program`, which pi-agents registers, `codemode`, and `tool_search`.
 			extensionFactories: [
 				{ name: "codemode", builtin: true, factory: createCodemodeExtension() },
 				{ name: "tool_search", builtin: true, factory: createToolSearchExtension() },

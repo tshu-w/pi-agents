@@ -16,7 +16,6 @@ export type RootDelivery = "followUp" | "steer" | "write";
 
 export interface RootMessage {
 	id: string;
-	/** Absent on a message from the user, which `user` marks. */
 	sender?: { id: string; name?: string };
 	user?: true;
 	recipient: string;
@@ -34,17 +33,13 @@ export interface RootEntry {
 }
 
 export interface RootHooks {
-	/** Adds a message from another root to this Session. */
 	receive(message: RootMessage): void | Promise<void>;
-	/** Whether this root's tree has no inputs that have not ended. */
 	treeIdle(): boolean;
-	/** IDs of messages from other roots already in this Session. */
 	receivedIds(ctx: ExtensionContext): Iterable<string>;
 }
 
 type SendError = Error & { code?: string; uncertainDelivery?: boolean };
 
-/** What the sender is told when a message to `label`, another root Agent, fails with `error`. */
 function sendFailure(error: SendError, label: string): string {
 	switch (error.code) {
 		case "ENOENT":
@@ -73,10 +68,6 @@ function piCli(): string {
 	return existsSync(bundled) ? bundled : join(dir, "dist/cli.js");
 }
 
-/**
- * Makes this root Agent reachable from other processes: it answers status requests,
- * accepts messages from other roots, and serves RPC clients.
- */
 export function createRootRuntime(pi: ExtensionAPI, hooks: RootHooks) {
 	const paths = statePaths();
 	const sessionDir = resolveSessionDir();
@@ -87,7 +78,6 @@ export function createRootRuntime(pi: ExtensionAPI, hooks: RootHooks) {
 	let redelivered: Promise<void> = Promise.resolve();
 	const rpc = createRpc();
 
-	/** Why the Session cannot run unattended, as a clause about it. */
 	function availabilityError(): string | undefined {
 		const ctx = active!;
 		if (!ctx.model) return "it has no available model";
@@ -140,7 +130,6 @@ export function createRootRuntime(pi: ExtensionAPI, hooks: RootHooks) {
 
 	async function receive(message: RootMessage) {
 		seen.add(message.id);
-		// The tree stays busy until the message is in the Session.
 		const release = trackTreeWork(message.recipient);
 		try {
 			await hooks.receive(message);
@@ -152,9 +141,7 @@ export function createRootRuntime(pi: ExtensionAPI, hooks: RootHooks) {
 		}
 	}
 
-	/** Delivers the messages accepted before this Session's process exited that are not in the Session, in the order they arrived. */
 	async function redeliver(sessionId: string) {
-		// A Session that refuses messages keeps them until it starts able to take them.
 		if (!ready || availabilityError()) return;
 		for (const message of readMailbox(sessionId).inbox) {
 			if (!ready) return;
@@ -176,7 +163,6 @@ export function createRootRuntime(pi: ExtensionAPI, hooks: RootHooks) {
 		});
 	}
 
-	/** Forgets the accepted messages that are in the Session. */
 	function settle() {
 		if (!active) return;
 		const ctx = active;
@@ -193,7 +179,6 @@ export function createRootRuntime(pi: ExtensionAPI, hooks: RootHooks) {
 	pi.on("resources_discover", () => {
 		if (!active || !server || ready) return;
 		ready = true;
-		// Messages that arrive meanwhile follow those accepted before.
 		const sessionId = active.sessionManager.getSessionId();
 		redelivered = new Promise((resolve) => setTimeout(resolve)).then(() => redeliver(sessionId));
 	});
@@ -243,7 +228,6 @@ export function createRootRuntime(pi: ExtensionAPI, hooks: RootHooks) {
 				try {
 					await deliver();
 				} catch (error) {
-					// The recipient adds each message ID to its Session once, so a message that may not have arrived is sent again once.
 					if (!(error as SendError).uncertainDelivery || signal?.aborted) throw error;
 					resent = true;
 					await deliver();
@@ -278,7 +262,6 @@ export function createRootRuntime(pi: ExtensionAPI, hooks: RootHooks) {
 			});
 		},
 
-		/** How many RPC clients are connected. */
 		rpcClients: () => rpc.clients(),
 
 		async stop(): Promise<void> {

@@ -3,10 +3,6 @@ import { dirname, join } from "node:path";
 import { statePaths } from "./paths.mjs";
 import type { RootMessage } from "./runtime.ts";
 
-/**
- * What a Session has not settled yet, kept across the exit of its process: its inbox holds the messages it
- * accepted that are not in the Session yet, its outbox the inputs it sent to owned Agents that have not ended.
- */
 export interface Mailbox {
 	inbox: RootMessage[];
 	outbox: Array<{ id: string; agentId: string; name: string }>;
@@ -23,7 +19,6 @@ export function readMailbox(id: string): Mailbox {
 	}
 }
 
-/** Changes a Session's mailbox; `update` returns false when it changed nothing. The file is replaced atomically, and deleted once the mailbox is empty. */
 export function updateMailbox(id: string, update: (mailbox: Mailbox) => boolean | void): void {
 	const file = mailboxFile(id);
 	const mailbox = readMailbox(id);

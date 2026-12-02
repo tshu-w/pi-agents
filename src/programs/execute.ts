@@ -1,8 +1,3 @@
-/**
- * Runs one Program with Pi's `codemode` executor, so the script API, result format, and
- * truncation are Pi's own. Programs add globals such as `agent()`, a `timeout`, and calls
- * that outlive the `program` tool call; `withSandboxExtras` passes them to the sandbox.
- */
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { CodemodeResult, CodemodeTool } from "@earendil-works/pi-codemode";
 import type { AgentToolResult, AgentToolUpdateCallback, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
@@ -10,12 +5,10 @@ import { loadCodemode, loadPiCodemode, loadPiWorkerSource } from "./codemode.ts"
 import type { DetachedCallOptions } from "./pi-patches.ts";
 
 export const PROGRAM_TOOL_NAME = "program";
-/** How long a Program's work may take to stop once it ends. */
 export const CLEANUP_TIMEOUT_MS = 15_000;
 
 export type ProgramOutcome = "completed" | "failed" | "stopped";
 
-/** Paths passed to `read`, `write`, and `edit`, which compaction lists like Pi's file operations. */
 export interface ProgramFiles {
 	read: string[];
 	written: string[];
@@ -32,10 +25,6 @@ interface CallRecord {
 	error?: string;
 }
 
-/**
- * Records calls that a Program's own globals make, which codemode does not see, beside its tool calls.
- * `start` returns the function that ends the call; a call still running when the script ends is cancelled.
- */
 export type CallTracker = (name: string, args: string) => (status: "ok" | "error" | "cancelled", error?: string) => void;
 
 const ARGS_PREVIEW_CHARS = 200;
@@ -45,7 +34,6 @@ const NOTE_NAME_CHARS = 60;
 
 const preview = (text: string, max: number) => text.length > max ? `${text.slice(0, max - 3)}...` : text;
 
-/** Names of calls for a note: at most `NOTE_NAMES` of them, each cut to `NOTE_NAME_CHARS`, since scripts name Agents. */
 function callNames(calls: CallRecord[], status: boolean): string {
 	const shown = calls.slice(0, NOTE_NAMES).map((call) => {
 		const name = preview(call.name, NOTE_NAME_CHARS);
@@ -54,7 +42,6 @@ function callNames(calls: CallRecord[], status: boolean): string {
 	return calls.length > NOTE_NAMES ? `${shown.join(", ")}, and ${calls.length - NOTE_NAMES} more` : shown.join(", ");
 }
 
-/** Adds a note after a blank line to the last text item, or as a new item after images. */
 function appendNote(content: AgentToolResult<unknown>["content"], note: string): void {
 	const last = content.at(-1);
 	if (last?.type === "text") last.text += `\n\n${note}`;
@@ -65,18 +52,13 @@ export interface ProgramRunResult {
 	outcome: ProgramOutcome;
 	result: AgentToolResult<unknown> & { isError?: boolean };
 	files: ProgramFiles;
-	/** Whether some of the Program's work did not stop during cleanup. */
 	abandoned?: boolean;
-	/** Settles once the tool calls the script started have ended, which may be after it ends. */
 	toolCalls: Promise<unknown>;
 }
 
 export interface ProgramRunOptions {
-	/** Seconds until the Program stops; the script's `timeout_ms` option applies as well. */
 	timeout?: number;
-	/** Globals added to the script, such as the host side of `agent()`; `track` records their calls. */
 	globals: (track: CallTracker) => CodemodeTool[];
-	/** Rewrites the code before it runs, such as prepending the `agent()` prelude. */
 	prepare: (code: string) => string;
 	onUpdate?: AgentToolUpdateCallback<unknown>;
 	/**
@@ -85,7 +67,6 @@ export interface ProgramRunOptions {
 	 * the calling tool call returns.
 	 */
 	detached: () => boolean;
-	/** Stops the Program; `ctx.abort()` of its calls' hooks and tools calls it. */
 	abort: () => void;
 	appendEntry(customType: string, data: unknown): void;
 	getToolNamespace(name: string): { name: string } | undefined;
@@ -97,7 +78,6 @@ interface SandboxExtras {
 	timeoutMs: number;
 	result?: CodemodeResult;
 	used: boolean;
-	/** Called when the script ends, before the sandbox closes. */
 	ended(): void;
 }
 
@@ -111,14 +91,9 @@ let sandboxPatch: Promise<void> | undefined;
  */
 const MAX_EXITING_WORKERS = 2;
 const exitingWorkers = new Set<{ exited: boolean }>();
-/**
- * How long a Program waits for those workers to exit before it fails. They exit within milliseconds, or
- * hundreds of them on a loaded machine; one that takes seconds is stuck, and the Program fails instead.
- */
 const EXIT_WAIT_MS = 5_000;
 const exitWaiters = new Set<() => void>();
 
-/** A launcher for one Program's worker, from where Pi's executor starts its own. */
 function programWorker(codemode: Awaited<ReturnType<typeof loadCodemode>>, wasmPath: string, workerUrl: string | URL | undefined) {
 	let worker: { exited: boolean } | undefined;
 	let ended = false;
@@ -225,7 +200,6 @@ async function patchSandbox(): Promise<void> {
  * do not.
  */
 async function withSandboxExtras<T>(extras: SandboxExtras, run: () => Promise<T>): Promise<T> {
-	// Programs started together wait for the same patch.
 	await (sandboxPatch ??= patchSandbox());
 	return sandboxExtras.run(extras, run);
 }
@@ -271,7 +245,6 @@ export async function executeProgram(
 			},
 		},
 	}) as ExtensionToolContext;
-	// The globals' calls, each placed after the codemode calls seen when it started.
 	const own: Array<{ record: CallRecord; after: number; startedAt: number }> = [];
 	let seen: CallRecord[] = [];
 	let last: Parameters<AgentToolUpdateCallback<unknown>>[0] = { content: [], details: undefined };
@@ -306,7 +279,6 @@ export async function executeProgram(
 		else publish();
 		return (status, error) => finish(entry, status, error);
 	};
-	// Calls still running when the script ends are cut off by it.
 	let cutOff: CallRecord[] = [];
 	const extras: SandboxExtras = {
 		globals: options.globals(track),
@@ -336,7 +308,6 @@ export async function executeProgram(
 	// codemode marks calls cut off by the script ending only in its result, after the last update.
 	seen = (result.details as { calls?: CallRecord[] } | undefined)?.calls ?? seen;
 	if (own.length > 0) result.details = { ...(result.details as object | undefined), calls: merged() };
-	// codemode lists the tool calls made before a failure; the globals' calls get a line of their own.
 	if (outcome !== "completed" && own.length > 0) {
 		appendNote(result.content, `Agent calls made before the failure (they are not undone): ${callNames(own.map((entry) => entry.record), true)}`);
 	} else if (outcome === "completed") {

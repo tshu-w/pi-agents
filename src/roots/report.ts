@@ -4,7 +4,6 @@ import { ensureDaemon } from "../daemon/client.mjs";
 import { statePaths, sessionDir as resolveSessionDir } from "./paths.mjs";
 import { openStream } from "./transport.mjs";
 
-// Each attempt may start a daemon, so attempts that keep failing back off.
 const RECONNECT_MS = 1000;
 const MAX_RECONNECT_MS = 30000;
 const SEND_DELAY_MS = 50;
@@ -13,13 +12,10 @@ const END_WAIT_MS = 1000;
 const TEXT_LIMIT = 200;
 
 export interface ReportHooks {
-	/** Whether the tree has no live work. */
 	treeIdle(): boolean;
-	/** The tree's running owned Agents and background Programs. */
 	liveWork(): number;
 	/** Whether `/tasks` is open, whose list and viewer Pi counts as prompts though they ask nothing. */
 	browsing(): boolean;
-	/** The host this Pi runs in, if any. */
 	host?: { socket: string; attached(): boolean; onChange(listener: () => void): void };
 }
 
@@ -39,16 +35,6 @@ function toolLabel(name: string, args: unknown): string {
 	return detail ? `${name} ${firstLine(detail as string, 80)}` : name;
 }
 
-/**
- * Reports this root Session's state to the daemon while it is loaded: whether it works, its
- * running tool, its last reply and finished turn, and whether a terminal shows it. The daemon
- * forwards interrupts from the workbench.
- *
- * A turn is the user's when it took in a message from the user, and an Agent's when it took in only
- * messages from other Agents; one that took in neither, such as notifications, continues the
- * previous turn's. An Agent's turns have `replied` once every Agent whose message started them has
- * had a `send` back.
- */
 export function createReporter(pi: ExtensionAPI, hooks: ReportHooks): void {
 	const paths = statePaths();
 	const sessionDir = resolveSessionDir();
@@ -61,11 +47,9 @@ export function createReporter(pi: ExtensionAPI, hooks: ReportHooks): void {
 	let tools = new Map<string, string>();
 	let turn: { at: number; failed: boolean; by: "user" | "agent"; replied?: boolean } | undefined;
 	let by: "user" | "agent" = "user";
-	// This run's messages from the user and from other Agents, and the IDs it sent to.
 	let fromUser = false;
 	let senders: Sender[] = [];
 	let sent: string[] = [];
-	// The Agents whose messages started the current Agent's turns and have had no reply yet.
 	let unanswered: Sender[] = [];
 	let reply: string | undefined;
 	let title: string | undefined;
@@ -95,7 +79,6 @@ export function createReporter(pi: ExtensionAPI, hooks: ReportHooks): void {
 		};
 	}
 
-	/** The last assistant message on the Session's branch, and the first line of its reply. */
 	function lastReply(current: ExtensionContext) {
 		const last = current.sessionManager.getBranch().findLast((entry) => entry.type === "message" && entry.message.role === "assistant");
 		const message = last?.type === "message" && last.message.role === "assistant" ? last.message : undefined;
@@ -134,7 +117,6 @@ export function createReporter(pi: ExtensionAPI, hooks: ReportHooks): void {
 		}
 	}
 
-	// A daemon that exits, for example to update, is replaced by the next connection.
 	function retry(current: number): void {
 		if (current !== generation) return;
 		setTimeout(() => { if (current === generation) void connect(current); }, reconnectMs).unref();
@@ -144,7 +126,6 @@ export function createReporter(pi: ExtensionAPI, hooks: ReportHooks): void {
 	pi.on("session_start", (_event, current) => {
 		if (!current.sessionManager.getSessionFile() || treeMetadata(current)) return;
 		ctx = current;
-		// A resumed Session shows its last reply before its next turn.
 		reply = lastReply(current).reply;
 		unsubscribe ??= onTreeChange(() => changed());
 		void connect(++generation);
@@ -209,7 +190,6 @@ export function createReporter(pi: ExtensionAPI, hooks: ReportHooks): void {
 			by = "agent";
 			unanswered.push(...senders);
 		}
-		// A sender is named by its shortest unique ID prefix.
 		unanswered = unanswered.filter((sender) => !sent.some((id) => id.startsWith(sender.id)));
 		fromUser = false;
 		senders = [];

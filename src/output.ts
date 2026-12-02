@@ -16,14 +16,11 @@ export interface Truncation {
 
 export interface BoundedText {
 	text: string;
-	/** The kept prefix of the text, without the notice. */
 	kept: string;
-	/** The notice naming the file with the full text. */
 	notice?: string;
 	details?: Truncation;
 }
 
-/** Apply Pi's output limits, saving the full text to a file named in the notice. */
 export function boundText(text: string, prefix: string): BoundedText {
 	const truncation = truncateHead(text, { maxBytes: DEFAULT_MAX_BYTES, maxLines: DEFAULT_MAX_LINES });
 	if (!truncation.truncated) return { text, kept: text };

@@ -12,10 +12,8 @@ import { canonicalPath } from '../roots/locks.mjs';
 
 const HOST = fileURLToPath(new URL('../../bin/host.mjs', import.meta.url));
 const START_TIMEOUT_MS = 10000;
-// Undo the terminal modes, progress, and program status Pi may have set, so the shell gets a plain terminal back.
 const RESET = '\x1b[<u\x1b[>4;0m\x1b[?2004l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1004l\x1b[?2031l\x1b[?25h\x1b[0m\x1b]7501;state=clear\x1b\\\x1b]9;4;0\x07';
 const ALT_SCREEN = /\x1b\[\?1049([hl])/g;
-// Splits terminal input into key sequences: CSI and SS3 sequences, Alt+key, or a single character.
 const KEYS = /\x1b\[[0-?]*[ -/]*[@-~]|\x1bO[\s\S]|\x1b?[\s\S]/g;
 // The terminal's reply to the device status query (`\x1b[5n`), which pi-tui does not send, unlike `\x1b[c`.
 const STATUS_QUERY = '\x1b[5n';
@@ -38,7 +36,6 @@ export function drain(stdin, stdout) {
     const onData = data => {
       input += data.toString('latin1');
       if (STATUS_OK.test(input)) done();
-      // A reply split across chunks starts in the kept tail.
       else input = input.slice(-64);
     };
     const timer = setTimeout(done, DRAIN_TIMEOUT_MS);
@@ -63,7 +60,6 @@ export function hostSessionFile(host) {
   return host.session?.file && resolve(host.cwd, host.session.file);
 }
 
-/** Whether a host runs the Session in `file`, though either may name it by another path, as through a symlink. */
 export function holdsFile(host, file) {
   const held = hostSessionFile(host);
   return Boolean(held) && canonicalPath(held) === canonicalPath(file);
@@ -74,7 +70,6 @@ export function alive(pid) {
   catch (error) { return error.code !== 'ESRCH'; }
 }
 
-/** Status of every running host; removes sockets left by hosts that died. */
 export async function listHosts(paths) {
   let names;
   try { names = await readdir(paths.runtime); }
@@ -92,10 +87,6 @@ export async function listHosts(paths) {
   return hosts;
 }
 
-/**
- * Running hosts once `found` matches one or no host `starting` remains, waiting at most `timeoutMs`:
- * a host whose Pi has not reported its Session yet may be starting the Session a caller looks for.
- */
 export async function settledHosts(paths, found, { starting = host => !host.session, timeoutMs = START_TIMEOUT_MS } = {}) {
   const deadline = performance.now() + timeoutMs;
   for (;;) {
@@ -105,12 +96,7 @@ export async function settledHosts(paths, found, { starting = host => !host.sess
   }
 }
 
-/**
- * Starts a detached host running `pi args` in `cwd` and resolves to its socket once it accepts connections.
- * With `waitForTerminal`, Pi starts when the first terminal attaches.
- */
 export async function startHost(paths, { pi, args, cwd, cols = 120, rows = 40, env = process.env, waitForTerminal = false }) {
-  // spawn reports a missing cwd as ENOENT, which callers would mistake for a missing socket.
   if (!(await stat(cwd).catch(() => undefined))?.isDirectory()) {
     throw Object.assign(new Error(`Working directory ${cwd} does not exist`), { code: 'INVALID_CWD' });
   }
@@ -124,7 +110,6 @@ export async function startHost(paths, { pi, args, cwd, cols = 120, rows = 40, e
       cwd, detached: true, stdio: ['ignore', log.fd, log.fd],
       env: { ...env, PI_AGENTS_HOST_CONFIG: JSON.stringify({ pi, args, cwd, cols, rows, waitForTerminal }) },
     });
-    // A spawn error, such as a missing cwd, is emitted before the log closes.
     child.on('error', error => {
       failure = Object.assign(new Error(`Host launch failed: ${error.message}`, { cause: error }), { code: 'HOST_START_FAILED' });
     });
@@ -144,20 +129,12 @@ export async function startHost(paths, { pi, args, cwd, cols = 120, rows = 40, e
   }
 }
 
-/**
- * Attaches this process's terminal to a host until the host detaches it or Pi exits.
- * The detach key detaches here, before Pi sees it, so it works whatever Pi shows.
- * `onAttach` runs once the host has attached the terminal and told Pi.
- * With `drainInput`, late input is dropped before returning (see `drain`); a caller that reads the terminal next turns it off.
- * Resolves to { reason: 'detach' | 'takeover' | 'exited' | 'closed', session }.
- */
 export function attach(socketPath, { isDetach, onAttach, drainInput = true, stdin = process.stdin, stdout = process.stdout }) {
   return new Promise((resolve, reject) => {
     const socket = net.connect(socketPath);
     const size = () => ({ cols: stdout.columns, rows: stdout.rows });
     const onResize = () => socket.write(frame(FRAME.resize, size()));
     const onInput = data => {
-      // The workbench's stdin is decoded as UTF-8; latin1 keeps a Buffer's bytes.
       const encoding = typeof data === 'string' ? 'utf8' : 'latin1';
       const keys = data.toString(encoding).match(KEYS) ?? [];
       const at = keys.findIndex(isDetach);
@@ -194,7 +171,6 @@ export function attach(socketPath, { isDetach, onAttach, drainInput = true, stdi
       if (type === FRAME.data) {
         for (const [, mode] of body.toString('latin1').matchAll(ALT_SCREEN)) altScreen = mode === 'h';
         stdout.write(body);
-        // The host sends the screen only after it has told Pi that a terminal is attached.
         if (!attached) {
           attached = true;
           onAttach?.();

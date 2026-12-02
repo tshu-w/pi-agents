@@ -1,8 +1,6 @@
 import { lstat, unlink } from 'node:fs/promises';
 import { request } from './transport.mjs';
 
-// Call only while holding the endpoint's lock. A missing registry
-// entry or stale PID alone never authorizes removing a socket.
 export async function recoverSocket(path) {
   let before;
   try { before = await lstat(path); }

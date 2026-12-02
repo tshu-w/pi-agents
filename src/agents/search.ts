@@ -4,7 +4,6 @@ import { entryLine, MESSAGE_TAG, MESSAGE_TYPE, type Entry } from "./registry.ts"
 interface SearchText {
 	time: number;
 	text: string;
-	/** A user message or an input, not a summary, write, or notification. */
 	request?: boolean;
 }
 
@@ -16,19 +15,16 @@ interface SavedModel {
 
 interface Parsed {
 	texts: SearchText[];
-	/** The text of the last assistant message on the current branch, if its turn ended normally; search does not match it. */
 	answer?: SearchText;
 	model?: SavedModel;
 }
 
-/** Parsed Session files, reused while the file is unchanged. */
 const cache = new Map<string, Parsed & { stamp: string }>();
 
 function sessionTexts(sessionFile: string | undefined): SearchText[] {
 	return parse(sessionFile).texts;
 }
 
-/** The model and thinking level a Session file sets on its current branch, as Pi restores them. */
 export function savedModel(sessionFile: string | undefined): SavedModel | undefined {
 	return parse(sessionFile).model;
 }
@@ -85,13 +81,11 @@ function parse(sessionFile: string | undefined): Parsed {
 		id = entry?.parentId;
 	}
 	const answer = reply ?? undefined;
-	// Pi's default for a Session that never set its thinking level.
 	const parsed = { stamp, texts, ...(answer && { answer }), ...(model && { model: { ...model, thinkingLevel: thinkingLevel ?? "off" } }) };
 	cache.set(sessionFile, parsed);
 	return parsed;
 }
 
-/** The answer an assistant message gives: its text, if its turn ended normally; null otherwise. */
 function replyOf(entry: Record<string, any>): SearchText | null {
 	const { content, stopReason } = entry.message;
 	const text = Array.isArray(content) ? content.flatMap((part: any) => part?.type === "text" ? [part.text] : []).join("\n").trim() : "";
@@ -125,7 +119,6 @@ export interface ListItem {
 	match?: SearchText & { excerpt: string };
 }
 
-/** Filters entries by a query over ID, name, cwd, summaries, and user messages, most recent match first. */
 export function searchEntries(entries: Entry[], query: string | undefined): ListItem[] {
 	if (!query?.trim()) return entries.map((entry) => ({ entry }));
 	const match = matcher(query);
@@ -165,21 +158,13 @@ function preview(entry: Entry): { time: number; excerpt: string } | undefined {
 	return request && { time: request.time, excerpt: `input: ${cut(messageBody(request.text))}` };
 }
 
-/** A message's body without its `agent-message` element. */
 function messageBody(content: string): string {
 	return content.startsWith(`<${MESSAGE_TAG} `) ? content.slice(content.indexOf("\n") + 1, content.lastIndexOf("\n")) : content;
 }
 
-/**
- * An Agent's latest activity on one line, with its time: the last block of its last reply other than thinking, a tool
- * call as `name(argument=value, …)` with JSON values and text as its last line; before it has any, its first input
- * without the sender header, with no time. A forked conversation is not its input; a Session without an input from
- * an Agent, such as one the user talks to, counts from its start.
- */
 export function latestActivity(sessionFile: string | undefined): { text: string; time?: number } | undefined {
 	if (!sessionFile || !existsSync(sessionFile)) return undefined;
 	const size = statSync(sessionFile).size;
-	// A long Session is read at its end for the latest activity, which counts after an input there or at its start.
 	if (size > 2 * CHUNK_BYTES) {
 		const file = openSync(sessionFile, "r");
 		try {
@@ -200,7 +185,6 @@ const CHUNK_BYTES = 256 * 1024;
 
 const flatten = (text: string) => text.replace(/\s+/g, " ").trim();
 
-/** The lines in `length` bytes from `start`, without a line cut at `start`; a line cut at the end does not parse. */
 function linesAt(file: number, start: number, length: number): string[] {
 	const bytes = Buffer.alloc(length);
 	const read = readSync(file, bytes, 0, length, start);
@@ -208,7 +192,6 @@ function linesAt(file: number, start: number, length: number): string[] {
 	return bytes.subarray(from, read).toString("utf8").split("\n");
 }
 
-/** The first input and the latest activity after it, or after the start when `started`. */
 function scan(lines: string[], started: boolean): { input?: string; activity?: { text: string; time: number } } {
 	let input: string | undefined;
 	let activity: { text: string; time: number } | undefined;

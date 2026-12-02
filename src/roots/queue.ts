@@ -1,7 +1,3 @@
-/**
- * Agent messages queued in a root Session outlive the user's actions on Pi's queue. Relies on
- * private members of `AgentSession`; check them when Pi is updated.
- */
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { takeQueued } from "../agents/agents.ts";
 import { nodes } from "../agents/registry.ts";
@@ -10,16 +6,10 @@ const PATCHED = Symbol.for("pi-agents:queue-patched");
 
 type Patchable = Record<PropertyKey, any>;
 
-/**
- * Clearing the queue, as Pi's dequeue does, leaves Agent messages queued; stopping the turn adds
- * them to the Session without starting a turn, as later ones are until the user's next input.
- * Owned Agents withdraw their queued inputs on abort.
- */
 export function installQueuePatches(Session: typeof AgentSession): void {
 	const session = Session.prototype as unknown as Patchable;
 	if (session[PATCHED]) return;
 	session[PATCHED] = true;
-	// Sessions without pi-agents, as other extensions may create, keep Pi's behavior.
 	const root = (self: AgentSession) => {
 		const node = nodes.get(self.sessionManager.getSessionId());
 		return node !== undefined && node.ownerId === undefined;

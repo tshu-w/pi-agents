@@ -1,7 +1,3 @@
-/**
- * Patches of Pi internals that background Programs need. They rely on private members of
- * `AgentSession` and `ExtensionRunner`, so check them when Pi is updated.
- */
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { AgentSession, ExtensionRunner, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { CODEMODE_TOOL_NAME } from "./codemode.ts";
@@ -17,36 +13,27 @@ interface DetachedCall {
 	active: boolean;
 }
 
-// These two are shared with later copies of this module, such as after a reload, since the patches stay those of the first copy.
 const detached = ((globalThis as Record<symbol, unknown>)[Symbol.for("pi-agents:detached")] ??= new AsyncLocalStorage<DetachedCall>()) as AsyncLocalStorage<DetachedCall>;
-/** The Session whose extension command is running, including work the command started. */
 const inCommand = ((globalThis as Record<symbol, unknown>)[Symbol.for("pi-agents:in-command")] ??= new AsyncLocalStorage<object>()) as AsyncLocalStorage<object>;
-/** How `AgentSession._executeNestedToolCall` runs a call, set by the latest copy of this module. */
 const nestedCalls = ((globalThis as Record<symbol, unknown>)[Symbol.for("pi-agents:nested-calls")] ??= { patched: false }) as {
 	patched: boolean;
 	run?: (this: Patchable, execute: Function, callerId: string, name: string, args: unknown, options?: Record<string, unknown>) => Promise<unknown>;
 };
-/** Each Session's extension runner, by its Session manager. */
 const runners = ((globalThis as Record<symbol, unknown>)[Symbol.for("pi-agents:runners")] ??= new WeakMap<object, Patchable>()) as WeakMap<object, Patchable>;
-/** Set while the built-in MCP extension runs, including work it started. */
 const inMcp = new AsyncLocalStorage<true>();
 
-/** `ctx.executeTool()` options that run a call outside the caller's turn, and with `detachedCallerId` outside the calling tool call's record. */
 export interface DetachedCallOptions {
 	/** Replaces the calling tool call's ID, so the call gets the ID `<callerId>/1`. */
 	detachedCallerId?: string;
-	/** What `ctx.abort()` of hooks and tools does during the call; `abortTurn` aborts the caller's turn. */
 	detachedAbort: (abortTurn: () => void) => void;
 }
 
 type Patchable = Record<PropertyKey, any>;
 
-/** The Session running the current extension command. */
 export function commandSession(): Patchable | undefined {
 	return inCommand.getStore() as Patchable | undefined;
 }
 
-/** Runs `work` as a detached call: `ctx.signal` and `ctx.abort()` of the Session's hooks and tools act on `signal` and `abort`. */
 export async function runDetached<T>(session: Patchable, signal: AbortSignal | undefined, abort: DetachedCall["abort"], work: () => Promise<T>): Promise<T> {
 	const extensions = session._extensionRunner as Patchable;
 	const getSignal = extensions.getSignalFn;
@@ -76,7 +63,6 @@ export async function runDetached<T>(session: Patchable, signal: AbortSignal | u
 	}
 }
 
-/** The executable definition of a tool registered in the Session that `sessionManager` belongs to. */
 export function toolDefinition(sessionManager: object, name: string): ToolDefinition | undefined {
 	return runners.get(sessionManager)!.getToolDefinition(name);
 }
@@ -118,7 +104,6 @@ export function installProgramPatches(
 			return findAssistant.call(this) ?? (inCommand.getStore() === this && detached.getStore()?.active ? commandMessage() : undefined);
 		};
 	}
-	// The wrapper stays that of the first copy of this module, and runs the latest copy's implementation.
 	nestedCalls.run = async function (this: Patchable, execute: Function, callerId: string, name: string, args: unknown, options: Record<string, unknown> = {}) {
 		const { detachedCallerId, detachedAbort, ...rest } = options;
 		if (typeof detachedAbort !== "function") return execute.call(this, callerId, name, args, options);
@@ -141,7 +126,6 @@ export function installProgramPatches(
 			if (mcp) aliasProgramForMcp(this, mcp, codemodeSchema);
 		};
 	}
-	// Patched apart from the above, so that a copy loaded by /reload adds it over the patches of an earlier copy without it.
 	if (!runnerProto[RECORDS_RUNNERS]) {
 		runnerProto[RECORDS_RUNNERS] = true;
 		const bindCore = runnerProto.bindCore;

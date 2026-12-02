@@ -27,7 +27,6 @@ Program code is the body of an async function. It calls the caller's tools throu
 
 \`program\` replaces the \`codemode\` tool; wherever \`codemode\` is mentioned, use \`program\`.`;
 
-/** How long a foreground `run` lasts before it moves to the background; tests shorten it. */
 const BACKGROUND_AFTER_MS = Number(process.env.PI_AGENTS_BACKGROUND_AFTER_MS ?? 120_000);
 
 
@@ -80,7 +79,6 @@ interface AgentHandle {
 declare function agent(options?: AgentOptions): AgentHandle;
 \`\`\``;
 
-/** Registers the `program` tool and `submit_result`, which Agents of Programs use. */
 export function registerProgramTools(
 	pi: ExtensionAPI,
 	{ agentDir, settings, piCodemode, requireNode }: {
@@ -92,7 +90,6 @@ export function registerProgramTools(
 ): void {
 	const renderers = programRenderers(piCodemode);
 
-	/** Runs a Program whose Agents go offline when it ends. */
 	const runProgram = async (
 		id: string,
 		caller: AgentNode,
@@ -114,13 +111,11 @@ export function registerProgramTools(
 				getToolNamespace: (name) => pi.getAllTools().find((tool) => tool.name === name)?.namespace,
 			});
 		} finally {
-			// Tool calls the script left running and the Program's Agents stop within the same timeout.
 			const deadline = Date.now() + CLEANUP_TIMEOUT_MS;
 			const stopped = await Promise.all([
 				run ? settlesBy(run.toolCalls, deadline) : true,
 				scope.close().then(() => true, () => false),
 			]);
-			// A cleanup failure ends the result, which keeps the Program's output and calls.
 			if (run && stopped.includes(false)) {
 				run.result.content.push({ type: "text", text: CLEANUP_ERROR });
 				run.result.isError = true;
@@ -153,7 +148,6 @@ export function registerProgramTools(
 	pi.registerTool({
 		name: PROGRAM_TOOL_NAME,
 		label: "Program",
-		// Programs must not start Programs.
 		exposure: "model-only",
 		defaultActive: false,
 		prepareLoadout: programLoadout(pi, piCodemode, PROGRAM_DESCRIPTION, AGENT_API),
@@ -190,7 +184,6 @@ export function registerProgramTools(
 						const record = programs.start(code, (id, programSignal, abort, update) => runProgram(id, self, toolCallId, code, programSignal, current, { timeout: params.timeout, background: true, detached: () => true, abort, onUpdate: update }));
 						return { content: [{ type: "text", text: `Program ${programs.label(record)} started.` }], details: { id: record.id } };
 					}
-					// Until it moves to the background, the turn's signal stops the Program, and its calls are the tool call's.
 					const id = randomUUID();
 					const startedAt = Date.now();
 					const controller = new AbortController();
@@ -208,7 +201,6 @@ export function registerProgramTools(
 							update?.(result);
 						},
 					});
-					// A root Agent answering `pi -p`, directly or through its host, keeps its Programs in the foreground.
 					const session = agentSession(current.sessionManager);
 					const printing = self.ownerId === undefined && (current.mode === "print" || current.mode === "json" || (session !== undefined && lane(session).holder !== undefined));
 					return self.agents.whileSuspended(async () => {
@@ -277,7 +269,6 @@ export function registerProgramTools(
 		},
 	});
 
-	/** A run as Pi shows a `run` call: the script, then its calls and output. */
 	const renderRun = (call: ProgramCall, result: { content: unknown[]; details?: unknown }, isPartial: boolean, isError: boolean, expanded: boolean, outputPad: number, theme: Theme, state = {}) => {
 		const component = new Box(outputPad, 1, (text) => theme.bg(isPartial ? "toolPendingBg" : isError ? "toolErrorBg" : "toolSuccessBg", text));
 		const context = { args: call, state, executionStarted: true, expanded, isError, showImages: false, isPartial } as never;
@@ -286,13 +277,11 @@ export function registerProgramTools(
 		return component;
 	};
 
-	/** Runs `/program <path> [args]` in the foreground: shown above the editor while it runs, and added to the context like a `!` command. */
 	const runCommand = async (text: string, current: ExtensionCommandContext) => {
 		const self = requireNode(current);
 		const session = commandSession()!;
 		const [, file, args = ""] = /^(\S+)\s*([\s\S]*)$/.exec(text.trim()) ?? [];
 		if (!file) {
-			// Without a UI, as in `pi -p`, the error reports it and sets the exit status.
 			if (!current.hasUI) throw new Error("Usage: /program <path> [args]");
 			return current.ui.notify("Usage: /program <path> [args]", "error");
 		}
@@ -313,7 +302,6 @@ export function registerProgramTools(
 			current.ui.setWidget(widget, (ui, theme) => {
 				tui = ui;
 				const outputPad = pi.getSettings().outputPad === 0 ? 0 : 1;
-				// The widget redraws on each update, so it keeps its state as a tool row does.
 				const state = {};
 				return { render: (width: number) => renderRun(call, partial, !ended, partial.isError === true, current.ui.getToolsExpanded(), outputPad, theme, state).render(width), invalidate() {} };
 			});
@@ -355,7 +343,6 @@ export function registerProgramTools(
 			});
 		}
 		const send = () => pi.sendMessage({ customType: PROGRAM_MESSAGE, content: [{ type: "text", text: `Ran \`/program ${text.trim()}\`\n` }, ...result.content], display: true, details }, { triggerTurn: false });
-		// Like a `!` command that ends during a reply, the run joins the context once the reply has ended.
 		if (session.isStreaming) {
 			const unsubscribe = session.subscribe((event: { type: string }) => {
 				if (event.type !== "agent_settled") return;
@@ -364,7 +351,6 @@ export function registerProgramTools(
 			});
 		} else send();
 		if (current.mode !== "print") return;
-		// A Session in a host prints through its print client instead (src/host/rpc-client.mjs).
 		const body = runOutput(result.content);
 		if (result.isError) {
 			process.stderr.write(`${body}\n`);

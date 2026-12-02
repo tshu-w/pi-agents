@@ -13,10 +13,8 @@ import { PROGRAM_MESSAGE, runOutput } from '../programs/run-output.mjs';
 const TIMEOUT_MS = 30000;
 const NOT_READY = ['ENOENT', 'ECONNREFUSED', 'NOT_READY'];
 const GONE = ['ENOENT', 'ECONNREFUSED', 'ECONNRESET'];
-// Commands that only read the Session, which a client sends again when its connection closes before the answer.
 const READS = new Set(['get_state', 'get_entries', 'get_messages', 'get_tree', 'get_commands', 'get_available_models',
   'get_available_thinking_levels', 'get_session_stats', 'get_fork_messages', 'get_last_assistant_text']);
-// Options that choose the Session; another Session opens with the rest.
 const SESSION_OPTIONS = new Set(['--session', '--session-id', '--fork', '--name', '-n', '-c', '--continue', '-r', '--resume']);
 
 function fault(code, message) {
@@ -27,7 +25,6 @@ function stopped(paths) {
   return fault('HOST_STOPPED', `Pi stopped before the Session was ready. See ${paths.hostLog}`);
 }
 
-/** Opens a `role` stream to Session `id` once its Pi is ready, while `live()` holds. */
 async function connect(paths, id, handlers, live, role = 'rpc') {
   const socket = paths.session(id);
   const deadline = performance.now() + TIMEOUT_MS;
@@ -45,10 +42,6 @@ async function connect(paths, id, handlers, live, role = 'rpc') {
   }
 }
 
-/**
- * Whether Pi's `parseArgs` reads `next` as the value of `arg`. It decides by the form of `next`, so a probe of that form
- * shows it: the probe is consumed, or parsed on its own as a message, a file, an unknown short option, or an unknown flag.
- */
 function takesValue(parseArgs, arg, next) {
   const probe = next.startsWith('---') ? '---\0' : next.startsWith('-') ? '-\0' : next.startsWith('@') ? '@\0' : '\0';
   const parsed = parseArgs([arg, probe]);
@@ -59,7 +52,6 @@ function takesValue(parseArgs, arg, next) {
   return !parsed.unknownFlags.has('-\0');
 }
 
-/** `args` in the groups Pi reads: an option with its value, or an argument alone; from `--` on, one group. */
 export function argGroups(parseArgs, args) {
   const groups = [];
   for (let i = 0; i < args.length; i++) {
@@ -72,7 +64,6 @@ export function argGroups(parseArgs, args) {
   return groups;
 }
 
-/** `args` without the prompts, and without the options that make Pi non-interactive. */
 function withoutPrompts(parseArgs, args) {
   return argGroups(parseArgs, args).filter(group => {
     const parsed = parseArgs(group);
@@ -80,7 +71,6 @@ function withoutPrompts(parseArgs, args) {
   }).flat();
 }
 
-/** The prompts Pi sends on startup for `parsed`: its initial message, then each further message. */
 async function startupPrompts(dist, parsed, stdinContent) {
   const { buildInitialMessage } = await dist('cli/initial-message.js');
   let files = {};
@@ -97,10 +87,6 @@ function write(value) {
   process.stdout.write(`${JSON.stringify(value)}\n`);
 }
 
-/**
- * Runs Pi's `mode` ('text', 'json', or 'rpc') for `args` on a hosted Session: the host `findRunning` resolves to,
- * already holding the Session `args` choose, or a new host. `warnIgnored` reports the options a running host does not apply.
- */
 export async function runHeadless({ pi, paths, args, mode, findRunning, warnIgnored }) {
   const dist = file => import(pathToFileURL(`${piPackage(pi)}/dist/${file}`).href);
   const { parseArgs } = await dist('cli/args.js');
@@ -110,11 +96,9 @@ export async function runHeadless({ pi, paths, args, mode, findRunning, warnIgno
     process.exit(1);
   }
 
-  // The host runs Pi without the prompts, which arrive as RPC commands instead.
   const hostArgs = withoutPrompts(parseArgs, args);
   const sessionArgs = argGroups(parseArgs, hostArgs).filter(([option]) => !SESSION_OPTIONS.has(option)).flat();
 
-  /** Starts a host for `hostArgs` in `cwd`; resolves once its Pi reports the Session. */
   async function host(hostArgs, cwd) {
     const socket = await startHost(paths, { pi, args: hostArgs, cwd, waitForTerminal: false });
     const deadline = performance.now() + TIMEOUT_MS;
@@ -128,7 +112,6 @@ export async function runHeadless({ pi, paths, args, mode, findRunning, warnIgno
     }
   }
 
-  /** Connects to the Session in `file`, starting it in a host in `cwd` if no Pi runs it. */
   async function open(file, cwd, handlers) {
     // A Session Pi created in a relative session directory has a relative file.
     file = resolve(cwd, file);
@@ -145,17 +128,14 @@ export async function runHeadless({ pi, paths, args, mode, findRunning, warnIgno
         const status = await host([...sessionArgs, '--session', file], cwd);
         return await connect(paths, status.session.id, handlers, () => alive(status.pid));
       } catch (error) {
-        // Its Pi may be stopping, another client may have just started it, or its previous Pi may still hold its lock.
         if (error.code !== 'HOST_STOPPED' || performance.now() > deadline) throw error;
       }
       await delay(200);
     }
   }
 
-  /** Opens a `role` stream to the Session `args` choose. */
   async function start(handlers, role) {
     let running = await findRunning(), status;
-    // A Pi outside a host may hold the Session `--session` names: join it, or fail while it starts or stops.
     const file = !running && parsed.session && resolve(parsed.session);
     const id = file && readSessionId(file);
     if (id) {
@@ -168,7 +148,6 @@ export async function runHeadless({ pi, paths, args, mode, findRunning, warnIgno
     if (!running) {
       try { status = await host(hostArgs, process.cwd()); }
       catch (error) {
-        // Another client may have started the same Session first.
         if (error.code !== 'HOST_STOPPED' || !(running = await findRunning())) throw error;
       }
     }
@@ -186,11 +165,6 @@ export async function runHeadless({ pi, paths, args, mode, findRunning, warnIgno
   }
 }
 
-/**
- * Prepares the messages in `args` for the Session in the host `running`, as Pi sends them on startup; `warnIgnored`
- * reports the other options, which a running host does not apply. Resolves to a function that sends them, each as a
- * follow-up once the previous one is accepted, and resolves to the error that stopped it, if any.
- */
 export async function startupMessages({ pi, paths, args, running, warnIgnored }) {
   const dist = file => import(pathToFileURL(`${piPackage(pi)}/dist/${file}`).href);
   const { parseArgs } = await dist('cli/args.js');
@@ -283,7 +257,6 @@ async function print({ start, parsed, mode, dist }) {
     }
     else {
       for (const content of last.content) if (content.type === 'text') process.stdout.write(`${content.text}\n`);
-      // As Pi's print mode does.
       if (last.stopReason === 'length') {
         process.stderr.write('Response was truncated: the model reached its output token limit.\n');
         process.exitCode = 1;
@@ -303,9 +276,7 @@ async function rpc({ start, open, dist }) {
     process.exit(1);
   }
 
-  /** A connection made by `connecting`; it delivers until another replaces it. */
   async function connection(connecting) {
-    // Commands sent on this connection that await their response; `resolve` takes it instead of stdout.
     const conn = { retired: false, pending: [] };
     Object.assign(conn, await connecting({
       onMessage(value) {
@@ -322,7 +293,6 @@ async function rpc({ start, open, dist }) {
         const reads = conn.pending.filter(({ command }) => READS.has(command?.type));
         conn.pending = conn.pending.filter(entry => !reads.includes(entry));
         retire(conn, 'The Session stopped.');
-        // The host stopped, reloaded, or moved to another Session: open this one again.
         reopening = connection(handlers => open(conn.status.sessionFile, conn.status.cwd, handlers)).then(next => {
           if (current === conn) {
             use(next);
@@ -338,7 +308,6 @@ async function rpc({ start, open, dist }) {
     return conn;
   }
 
-  /** Sends `command` to the current Session; with `resolve`, its response goes there. */
   function send(command, resolve) {
     if (current.retired) return (resolve ?? write)(failure(command, 'The Session stopped.'));
     if (command?.type !== 'extension_ui_response') current.pending.push({ command, resolve });

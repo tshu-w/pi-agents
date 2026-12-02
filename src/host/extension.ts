@@ -26,7 +26,6 @@ export function hostExtension(pi: ExtensionAPI, { treeIdle, rpcClients }: { tree
 	const listeners: Array<() => void> = [];
 
 	let ctx: ExtensionContext | undefined;
-	// Whether a terminal was attached when Pi started, until the host reports a change.
 	let attached = process.env.PI_AGENTS_HOST_ATTACHED !== "0";
 	let idleSince: number | undefined;
 	let socket: net.Socket | undefined;
@@ -78,7 +77,6 @@ export function hostExtension(pi: ExtensionAPI, { treeIdle, rpcClients }: { tree
 	};
 
 	pi.on("session_start", (_event, current) => {
-		// Owned Agents run in the same process; only the root speaks for the host.
 		if (treeMetadata(current)) return;
 		ctx = current;
 		socket ??= connect(hostSocket);

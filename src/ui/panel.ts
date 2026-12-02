@@ -6,7 +6,6 @@ const WIDGET_KEY = "pi-agents";
 
 const MAX_LINES = 10;
 
-/** Time since `since` as Pi's bash tool shows durations, in whole seconds: `45s`, `1m 32s`, `1h 5m 3s`. */
 function elapsed(since: number, now: number): string {
 	const seconds = Math.max(0, Math.floor((now - since) / 1000));
 	const minutes = Math.floor(seconds / 60);
@@ -14,7 +13,6 @@ function elapsed(since: number, now: number): string {
 	return minutes < 60 ? `${minutes}m ${seconds % 60}s` : `${Math.floor(minutes / 60)}h ${minutes % 60}m ${seconds % 60}s`;
 }
 
-/** `$2.10`, or the input and output tokens as Pi's footer shows them, `7.3M tok`, when a reply had no price. */
 function cost({ cost, tokens, unpriced }: Spend): string {
 	if (!unpriced) return `$${cost.toFixed(2)}`;
 	if (tokens < 1000) return `${tokens} tok`;
@@ -23,15 +21,10 @@ function cost({ cost, tokens, unpriced }: Spend): string {
 	return tokens < 10_000_000 ? `${(tokens / 1_000_000).toFixed(1)}M tok` : `${Math.round(tokens / 1_000_000)}M tok`;
 }
 
-/** The cost of `spent`, once there is any. */
 function spend(spent: Spend | undefined): string[] {
 	return spent && (spent.cost > 0 || spent.tokens > 0) ? [cost(spent)] : [];
 }
 
-/**
- * The task panel: the Agent's live work as a tree, in the order it started, with how long each has run
- * and what it has cost. Empty when none.
- */
 export function panelLines(self: AgentNode, now = Date.now()): string[] {
 	const ids = self.agents.ids();
 	const line = (task: Task): string => {
@@ -45,7 +38,6 @@ export function panelLines(self: AgentNode, now = Date.now()): string[] {
 		const time = own.since ? [elapsed(own.since, now), ...spend(own.spent)] : [];
 		return `Agent ${[label(entry, ids), entry.state, ...time, ...pending].join("  ")}`;
 	};
-	// A row is listed while it is live or has live work under it, so the tree stays readable.
 	const rows = (tasks: Task[], level: number): string[] => tasks.flatMap((task) => {
 		const under = rows(task.tasks, level + 1);
 		return taskLive(task) || under.length > 0 ? [`${"  ".repeat(level)}${line(task)}`, ...under] : [];
@@ -56,10 +48,6 @@ export function panelLines(self: AgentNode, now = Date.now()): string[] {
 	return [`Tasks (${liveWork(self)} live, /tasks to view)`, ...lines.map((line) => `  ${line}`)];
 }
 
-/**
- * Keeps the task panel above the editor current while the Session is loaded, and its times each second
- * while it shows; `toggle` hides or shows it.
- */
 export function createPanel(getNode: () => AgentNode | undefined) {
 	let ctx: ExtensionContext | undefined;
 	let hidden = false;
