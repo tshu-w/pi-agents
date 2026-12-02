@@ -73,15 +73,14 @@ export function hold(waits: Held[], id: string, notice: HeldNotice): boolean {
 	return holding.length > 0;
 }
 
-function release(wait: Held): { text: string; notice: Notice; settles: Array<() => void> } | undefined {
+function release(wait: Held): { text: string; notice: Notice; notices: HeldNotice[] } | undefined {
 	const notices = wait.notices.filter(({ delivered }) => !delivered);
 	if (notices.length === 0) return undefined;
-	for (const notice of notices) notice.delivered = true;
 	const images = notices.flatMap((notice) => notice.images ?? []);
 	return {
 		text: notices.map(({ text }) => text).join("\n\n"),
 		notice: { results: notices.map(({ result }) => result), ...(images.length ? { images } : {}) },
-		settles: notices.flatMap(({ settle }) => settle ?? []),
+		notices,
 	};
 }
 
@@ -121,6 +120,9 @@ export async function waitFor<T>(
 	} finally {
 		waitable.waits.splice(waitable.waits.indexOf(held), 1);
 		const released = waitable.closing() ? undefined : release(held);
-		if (released && waitable.notify(released.text, released.notice) !== false) for (const settle of released.settles) settle();
+		if (released && waitable.notify(released.text, released.notice) !== false) {
+			for (const notice of released.notices) notice.delivered = true;
+			for (const notice of released.notices) notice.settle?.();
+		}
 	}
 }

@@ -21,6 +21,7 @@ export interface ProgramRecord {
 	files?: ProgramFiles;
 	calls?: unknown[];
 	offline?: boolean;
+	undelivered?: boolean;
 }
 
 export interface ProgramView {
@@ -104,10 +105,10 @@ export class Programs {
 	}
 
 	private reportOffline(): void {
-		const records = this.list().filter((record) => record.offline).reverse();
+		const records = this.list().filter((record) => record.offline || record.undelivered).reverse();
 		if (records.length === 0) return;
 		const notices = records.map((record) => {
-			if (record.state !== "stopped") return this.notice(record);
+			if (record.undelivered || record.state !== "stopped") return this.notice(record);
 			const id = this.label(record);
 			return { text: `<${PROGRAM_RESULT_TAG} id="${id}" status="stopped">\n${OFFLINE_RESULT}\n</${PROGRAM_RESULT_TAG}>`, result: { id, status: record.state, body: OFFLINE_RESULT }, images: [] };
 		});
@@ -115,6 +116,7 @@ export class Programs {
 		this.hooks.write(notices.map(({ text }) => text).join("\n\n"), { results: notices.map(({ result }) => result), ...(images.length ? { images } : {}) });
 		for (const record of records) {
 			delete record.offline;
+			delete record.undelivered;
 			this.persist(record);
 		}
 	}
@@ -256,11 +258,11 @@ export class Programs {
 		if (this.closing) return;
 		const { text, result, images } = this.notice(record, fullOutputPath);
 		const settle = () => {
-			delete record.offline;
+			delete record.undelivered;
 			this.persist(record);
 		};
 		if (hold(this.held, record.id, { text, result, ...(images.length ? { images } : {}), settle })) {
-			record.offline = true;
+			record.undelivered = true;
 			this.persist(record);
 		} else this.hooks.notify(text, { results: [result], ...(images.length ? { images } : {}) });
 	}

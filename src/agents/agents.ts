@@ -624,7 +624,7 @@ export class Agents {
 			return false;
 		}
 		agent.stopped = false;
-		if (delivery !== "steer" || !agent.turn) return this.enqueue(agent, input);
+		if (delivery !== "steer" || !agent.turn || agent.turn.abort.signal.aborted) return this.enqueue(agent, input);
 		this.join(agent, agent.turn, input);
 		return false;
 	}

@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
+import { deferred, hold, waitFor } from "../src/agents/wait.ts";
 
 const agentDir = mkdtempSync(join(tmpdir(), "pi-agents-home-"));
 process.env.PI_CODING_AGENT_DIR = agentDir;
@@ -446,6 +447,48 @@ test("abort ends the current turn and queued inputs, and the Agent stays usable"
 	await root.call({ action: "wait", target: "worker", timeout: 10 });
 	assert.deepEqual((await resultsOf(root, 1)).map(([, state, result]) => [state, result.split("|")[0]]), [["completed", "answer:three"]]);
 	await root.close();
+});
+
+test("a steer sent while an owned Agent's turn is aborting runs in the next turn", async () => {
+	const root = await startRoot();
+	const firstHold = gate();
+	root.state.hold = firstHold;
+	root.state.stuck = true;
+	const id = idOf(await root.call({ action: "spawn", name: "worker", message: "one" }));
+	await root.waitBusy(1);
+	const owner = globalThis[Symbol.for("pi-agents:runtime")].nodes.get(root.session.sessionManager.getSessionId());
+	const aborting = root.call({ action: "abort", target: "worker" });
+	await until(() => owner.agents.ownedTarget(id).turn?.abort.signal.aborted === true, "aborting turn");
+	await root.call({ action: "send", target: "worker", message: "two", deliverAs: "steer" });
+	root.state.hold = undefined;
+	root.state.stuck = false;
+	firstHold.open();
+	await aborting;
+	await root.call({ action: "wait", target: "worker", timeout: 10 });
+	assert.deepEqual((await resultsOf(root, 1)).map(([, state, result]) => [state, result.split("|")[0]]), [["completed", "answer:two"]]);
+	await root.close();
+});
+
+test("overlapping waits retry a held notice if the first wait's delivery fails", async () => {
+	const waits = [];
+	const change = deferred();
+	let pending = true;
+	let attempts = 0;
+	let settled = 0;
+	const waitable = {
+		waits,
+		change: () => change.promise,
+		closing: () => false,
+		notify: () => ++attempts > 1,
+	};
+	const first = waitFor(waitable, ["a"], () => pending ? ["a"] : [], 10);
+	const second = waitFor(waitable, ["a"], () => pending ? ["a"] : [], 10);
+	assert.equal(hold(waits, "a", { text: "done", result: { id: "a", status: "completed", body: "done" }, settle: () => { settled += 1; } }), true);
+	pending = false;
+	change.resolve();
+	await Promise.all([first, second]);
+	assert.equal(attempts, 2);
+	assert.equal(settled, 1);
 });
 
 test("the user's abort of a running turn and a queued input ends the queued input at once and sends one notification", async () => {

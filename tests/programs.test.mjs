@@ -425,6 +425,26 @@ test("a caller going offline stops its Programs, and is told of them in one writ
 	await restarted.close();
 });
 
+test("a timed-out Program whose notification a wait held keeps its timeout result after shutdown", async () => {
+	const root = await startRoot();
+	const loop = "while (true) await tools.read({ path: 'note.txt' })";
+	const running = idOf(await root.text({ action: "run", background: true, code: loop }));
+	const timedOut = idOf(await root.text({ action: "run", background: true, code: loop, timeout: 0.5 }));
+	const owner = globalThis[Symbol.for("pi-agents:runtime")].nodes.get(root.session.sessionManager.getSessionId());
+	const waiting = root.text({ action: "wait", target: [timedOut, running], timeout: 10 }).catch(() => {});
+	await until(() => owner.programs.list().some((record) => record.id.startsWith(timedOut) && record.state === "stopped"), "timed out");
+	assert.equal(notificationsOf(root.session).length, 0);
+	const file = root.sessionManager.getSessionFile();
+	await root.close();
+	await waiting;
+	const reopened = await startRoot(root.cwd, file);
+	const [reported] = notificationsOf(reopened.session);
+	const content = textOf(reported.content);
+	assert.match(content, new RegExp(`<program-result id="${timedOut}" status="stopped">\\nScript failed[\\s\\S]*?timed out[\\s\\S]*?</program-result>`));
+	assert.match(content, new RegExp(`<program-result id="${running}" status="stopped">\\nInterrupted because you went offline\\.\\n</program-result>`));
+	await reopened.close();
+});
+
 test("agent() handles return answers and submitted values, and schema inputs fail without a valid submission after a reminder", async () => {
 	const root = await startRoot();
 	const schema = "{ type: 'object', properties: { n: { type: 'number' } }, required: ['n'] }";
