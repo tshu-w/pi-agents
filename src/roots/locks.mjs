@@ -69,24 +69,29 @@ const pause = new Int32Array(new SharedArrayBuffer(4));
 const cleared = globalThis[Symbol.for('pi-agents.cleared-lock-dirs')] ??= new Set();
 
 function clearPreviousImage(stateDir, owner) {
-  const directory = realpathSync(stateDir);
+  const directory = canonicalPath(stateDir);
   if (cleared.has(directory)) return;
   cleared.add(directory);
   const held = new Set([...locks.keys()].flatMap(key => {
     const separator = key.indexOf('\n');
-    return realpathSync(key.slice(0, separator)) === directory ? [keyHash(key.slice(separator + 1))] : [];
+    return key.slice(0, separator) === directory ? [keyHash(key.slice(separator + 1))] : [];
   }));
   for (const lock of lockFiles(stateDir)) {
     if (lock.owner.pid === owner.pid && lock.owner.start === owner.start && !held.has(basename(lock.path).slice(0, 64))) removeFile(lock.path);
   }
 }
 
-function createLock({ stateDir, sessionId }) {
-  mkdirSync(stateDir, { recursive: true, mode: 0o700 });
-  const directory = lstatSync(stateDir);
+function ensureLockDir(stateDir) {
+  const target = resolve(stateDir);
+  mkdirSync(target, { recursive: true, mode: 0o700 });
+  const directory = lstatSync(target);
   if (!directory.isDirectory() || directory.uid !== process.getuid() || (directory.mode & 0o077) !== 0) {
     throw new Error(`Lock directory must be a private directory owned by the current user: ${stateDir}`);
   }
+  return realpathSync(target);
+}
+
+function createLock(stateDir, sessionId) {
   const hash = keyHash(sessionId);
   const owner = { pid: process.pid, start: ownStart() };
   clearPreviousImage(stateDir, owner);
@@ -112,13 +117,14 @@ export function pruneLocks(stateDir) {
 
 const locks = globalThis[Symbol.for('pi-agents.locks')] ??= new Map();
 
-const tableKey = (stateDir, sessionId) => `${resolve(stateDir)}\n${sessionId}`;
+const tableKey = (stateDir, sessionId) => `${canonicalPath(stateDir)}\n${sessionId}`;
 
 export function acquireLock(options) {
-  const key = tableKey(options.stateDir, options.sessionId);
+  const stateDir = ensureLockDir(options.stateDir);
+  const key = `${stateDir}\n${options.sessionId}`;
   let entry = locks.get(key);
   if (!entry) {
-    entry = { lock: createLock(options), refs: 0 };
+    entry = { lock: createLock(stateDir, options.sessionId), refs: 0 };
     locks.set(key, entry);
   }
   entry.refs++;

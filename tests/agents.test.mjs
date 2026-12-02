@@ -187,9 +187,9 @@ test("collapsed, notifications show their result and Agent messages their sender
 		// Output shows as Pi shows tool output: without terminal sequences, carriage returns, or control characters, with
 		// tabs as spaces, and images as placeholders.
 		const image = { type: "image", mimeType: "image/png", data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==" };
-		const raw = { content: [{ type: "text", text: "a\x1b[31mred\x1b[0m\r\n\tb\x07\nbefore\x1b[1Aimportant\x1b[?25l \u009b31mafter" }, image], details: {} };
+		const raw = { content: [{ type: "text", text: "a\x1b[31mred\x1b[0m\r\n\tb\x07\nbefore\x1b[1Aimportant\x1b[?25l \u009b31mafter\x1b[<35;59;1M\x1b=1" }, image], details: {} };
 		const render = (expanded) => show(root.session.getToolDefinition("agent").renderResult(raw, { expanded, isPartial: false }, theme, { args: { action: "wait" }, state: {}, invalidate() {} }));
-		assert.equal(render(true), "ared\n   b\nbeforeimportant after\n[Image: [image/png] 1x1]");
+		assert.equal(render(true), "ared\n   b\nbeforeimportant after1\n[Image: [image/png] 1x1]");
 		assert.equal(render(false), render(true));
 
 		const renderer = root.session.extensionRunner.getMessageRenderer("pi-agents");

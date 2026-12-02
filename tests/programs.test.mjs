@@ -660,11 +660,15 @@ test("codemode.mode decides whether program lists the direct tools or they keep 
 	assert.deepEqual(Object.keys(tools).sort(), ["agent", "program", "read"]);
 	assert.ok(tools.read.startsWith(readDescription) && tools.read.length > readDescription.length);
 	assert.ok(!tools.program.includes(readDescription));
+	assert.ok(!tools.program.includes("Run JavaScript that calls other tools."));
+	assert.ok(!tools.program.includes("Run JavaScript code to orchestrate/compose tool calls"));
 	await on.close();
 	const only = await startRoot(undefined, undefined, {}, { codemode: { mode: "only" } });
 	tools = await declared(only);
 	assert.deepEqual(Object.keys(tools), ["program"]);
 	assert.ok(tools.program.includes(readDescription));
+	assert.ok(!tools.program.includes("Run JavaScript that calls other tools."));
+	assert.ok(tools.program.indexOf("Agent API:") < tools.program.indexOf("Nested tools:"));
 	await only.close();
 });
 

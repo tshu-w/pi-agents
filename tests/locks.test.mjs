@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { pruneLocks, reserve } from "../src/roots/locks.mjs";
+import { isLocked, pruneLocks, reserve } from "../src/roots/locks.mjs";
 
 const dir = mkdtempSync("/tmp/pa-locks-");
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -99,6 +99,30 @@ test("an image clears its previous image's locks without dropping the ones it ho
 	assert.equal(String(output).trim(), "4 6");
 	pruneLocks(dir);
 	assert.deepEqual(locks(), []);
+});
+
+test("a process shares its own lock table across symlinked state directories", () => {
+	const real = mkdtempSync("/tmp/pa-locks-real-");
+	const link = join(dir, "state-link");
+	const directLink = join(dir, "locks-link");
+	symlinkSync(real, link);
+	const lockDir = join(link, "locks");
+	const realLockDir = join(realpathSync(real), "locks");
+	try {
+		const first = reserve(lockDir, file, "lock-symlink");
+		symlinkSync(realLockDir, directLink);
+		assert.throws(() => reserve(directLink, file, "lock-symlink"), /Lock directory must be a private directory/);
+		assert.equal(isLocked(realLockDir, file, "lock-symlink"), false);
+		const second = reserve(realLockDir, file, "lock-symlink");
+		first.release();
+		assert.equal(readdirSync(realLockDir).length, 2);
+		second.release();
+		assert.deepEqual(readdirSync(realLockDir), []);
+	} finally {
+		rmSync(directLink, { force: true });
+		rmSync(link, { force: true });
+		rmSync(real, { recursive: true, force: true });
+	}
 });
 
 test("contenders and a pruner never let two processes hold a lock at once", async () => {

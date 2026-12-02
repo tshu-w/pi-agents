@@ -5,7 +5,10 @@ import { PROGRAM_TOOL_NAME } from "./execute.ts";
 import { shortId } from "../agents/registry.ts";
 import { formatToolCall, moreLines, renderTextResult, startDuration, type DurationState } from "../render-call.ts";
 
-const CODEMODE_FIRST_LINE = "Run JavaScript code to orchestrate/compose tool calls\n";
+const CODEMODE_INTROS = [
+	"Run JavaScript that calls other tools. ",
+	"Run JavaScript code to orchestrate/compose tool calls\n",
+];
 const MODEL_API_START = "\n\nModel API:";
 const TOOL_LIST_START = "\n\nNested tools:";
 
@@ -42,7 +45,8 @@ function codemodeSettings(pi: ExtensionAPI): { mode: "on" | "only"; inlineBudget
 }
 
 function describeProgram(intro: string, agentApi: string, codemodeDescription: string): string {
-	const description = codemodeDescription.startsWith(CODEMODE_FIRST_LINE) ? codemodeDescription.slice(CODEMODE_FIRST_LINE.length) : codemodeDescription;
+	const prefix = CODEMODE_INTROS.find((candidate) => codemodeDescription.startsWith(candidate));
+	const description = prefix ? codemodeDescription.slice(prefix.length) : codemodeDescription;
 	const modelApi = description.indexOf(MODEL_API_START);
 	const at = modelApi >= 0 ? modelApi : description.indexOf(TOOL_LIST_START);
 	const [before, after] = at < 0 ? [description, ""] : [description.slice(0, at), description.slice(at)];

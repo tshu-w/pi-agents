@@ -73,7 +73,7 @@ interface ResultTheme {
 const BLOCK_PREVIEW_LINES = 5;
 
 // Pi's `stripAnsi` pattern, derived from ansi-regex (MIT), which Pi does not export: OSC sequences ended by ST, and CSI sequences.
-const ANSI = /\x1b\][\s\S]*?(?:\x07|\x1b\\|\x9c)|[\x1b\x9b][[\]()#;?]*(?:\d{1,4}(?:[;:]\d{0,4})*)?[\dA-PR-TZcf-nq-uy=><~]/g;
+const ANSI = /\x1b\][\s\S]*?(?:\x07|\x1b\\|\x9c)|(?:(?:\x1b\[|\x9b)[<=>]|[\x1b\x9b][[\]()#;?]*)(?:\d{1,4}(?:[;:]\d{0,4})*)?[\dA-PR-TZcf-nq-uy=><~]/g;
 
 /**
  * `text` as Pi shows tool output: without ANSI sequences, carriage returns, or the control characters Pi's
