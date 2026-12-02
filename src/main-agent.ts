@@ -2,7 +2,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { treeMetadata } from "./agents/registry.ts";
-import { canonicalPath } from "./roots/locks.mjs";
+import { canonicalPath, type CanonicalPath } from "./roots/locks.mjs";
 import { readMains } from "./roots/mains.mjs";
 import { statePaths } from "./roots/paths.mjs";
 
@@ -13,7 +13,7 @@ const instructions = readFileSync(new URL("./main-agent.md", import.meta.url), "
  * A main Agent is a Session an entry of `main.json` names: `pd main --name <entry>` starts one with `--main=<entry>`,
  * and `/new` in it starts the next for the same entry. It gets the main Agent's instructions.
  */
-const same = (a: string, b: string) => canonicalPath(a) === canonicalPath(b);
+const samePath = (a: CanonicalPath, b: CanonicalPath) => a === b;
 
 export function registerMainAgent(pi: ExtensionAPI): void {
 	pi.registerFlag(MAIN_FLAG, { type: "string", description: "Start the main Agent of this entry (used by pd main)" });
@@ -26,10 +26,12 @@ export function registerMainAgent(pi: ExtensionAPI): void {
 		const file = current && path.resolve(current);
 		const mains = readMains(statePaths().mainSession);
 		const flag = pi.getFlag(MAIN_FLAG);
-		const previous = event.reason === "new" && event.previousSessionFile !== undefined ? path.resolve(event.previousSessionFile) : undefined;
+		const previous = event.reason === "new" && event.previousSessionFile !== undefined && Object.keys(mains).length > 0
+			? canonicalPath(path.resolve(event.previousSessionFile))
+			: undefined;
 		const names = event.reason === "startup" && typeof flag === "string"
 			? [flag]
-			: Object.keys(mains).filter((name) => previous !== undefined && same(mains[name], previous));
+			: Object.keys(mains).filter((name) => previous !== undefined && samePath(canonicalPath(mains[name]), previous));
 		if (file && names.length > 0) {
 			for (const name of names) mains[name] = file;
 			const record = statePaths().mainSession;
@@ -38,7 +40,11 @@ export function registerMainAgent(pi: ExtensionAPI): void {
 			writeFileSync(temporary, JSON.stringify(mains), { mode: 0o600 });
 			renameSync(temporary, record);
 		}
-		main = file !== undefined && Object.values(mains).some((entry) => same(entry, file));
+		const entries = Object.values(mains);
+		if (file !== undefined && entries.length > 0) {
+			const canonicalFile = canonicalPath(file);
+			main = entries.some((entry) => samePath(canonicalPath(entry), canonicalFile));
+		}
 	});
 	pi.on("before_agent_start", (event) => {
 		if (main) event.systemPromptOptions.sections.main_agent = instructions;

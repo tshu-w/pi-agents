@@ -141,11 +141,17 @@ export function acquireLock(options) {
   };
 }
 
+/** @typedef {string & { readonly __brand: 'CanonicalPath' }} CanonicalPath */
+
+/**
+ * @param {string} path
+ * @returns {CanonicalPath}
+ */
 export function canonicalPath(path) {
-  try { return realpathSync(path); }
+  try { return /** @type {CanonicalPath} */ (realpathSync(path)); }
   catch (error) {
     if (error.code !== 'ENOENT') throw error;
-    return join(canonicalPath(dirname(path)), basename(path));
+    return /** @type {CanonicalPath} */ (join(canonicalPath(dirname(path)), basename(path)));
   }
 }
 

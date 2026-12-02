@@ -2,7 +2,7 @@
 // The `pd` command: runs Pi in a host, attaching this terminal to interactive Pi and connecting
 // non-interactive Pi to the hosted Session; `--no-session` and package commands run Pi directly.
 import { spawn } from 'node:child_process';
-import { accessSync, constants, existsSync, statSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
@@ -12,17 +12,14 @@ import { attach, holdsFile, hostSessionFile, settledHosts, startHost } from '../
 import { detachMatcher } from '../src/host/keys.mjs';
 import { discoverRoots, findRoot } from '../src/roots/discovery.mjs';
 import { defaultSessionDir, resolvePath, sessionDir, statePaths } from '../src/roots/paths.mjs';
-import { piPackage } from '../src/pi.mjs';
+import { findExecutableOnPath, piPackage } from '../src/pi.mjs';
 import { markedFiles } from '../src/daemon/sessions.mjs';
 import { readMains } from '../src/roots/mains.mjs';
 import { readSessionId } from '../src/roots/guard.mjs';
 import { canonicalPath } from '../src/roots/locks.mjs';
 import { argGroups } from '../src/host/rpc-client.mjs';
 
-const real = process.env.PATH.split(':').map(dir => join(dir, 'pi')).find(file => {
-  // A directory passes X_OK too.
-  try { accessSync(file, constants.X_OK); return statSync(file).isFile(); } catch { return false; }
-});
+const real = findExecutableOnPath('pi');
 if (!real) {
   process.stderr.write(`${error('pd needs Pi: install it so that pi is on PATH.')}\n`);
   process.exit(1);

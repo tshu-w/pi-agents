@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { executableOnPath, piLaunch } from '../src/pi.mjs';
+import { executableOnPath, findExecutableOnPath, piLaunch } from '../src/pi.mjs';
 
 test('launches keep matching PATH entries and recover after their old targets disappear', t => {
   const dir = mkdtempSync('/tmp/pa-launch-');
@@ -44,5 +44,7 @@ test('a directory on PATH named like the program is skipped', t => {
   mkdirSync(join(first, 'node'), { recursive: true });
   mkdirSync(second);
   writeFileSync(join(second, 'node'), '', { mode: 0o755 });
+  assert.equal(findExecutableOnPath('node', { PATH: [first, second].join(':') }), join(second, 'node'));
+  assert.equal(findExecutableOnPath('node', { PATH: '' }), undefined);
   assert.equal(executableOnPath('node', join(dir, 'gone'), { PATH: [first, second].join(':') }), join(second, 'node'));
 });

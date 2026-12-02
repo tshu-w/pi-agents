@@ -3,19 +3,24 @@ import { delimiter, dirname, join, resolve } from 'node:path';
 
 const PACKAGE = '@earendil-works/pi-coding-agent';
 
-export function executableOnPath(name, current, env = process.env) {
-  const identity = name === 'pi' ? piPackage : realpathSync;
-  const missing = !existsSync(current);
-  for (const dir of (env.PATH ?? '').split(delimiter)) {
+export function findExecutableOnPath(name, env = process.env, match) {
+  if (!env.PATH) return undefined;
+  for (const dir of env.PATH.split(delimiter)) {
     const candidate = resolve(dir, name);
     try {
       accessSync(candidate, constants.X_OK);
       // A directory passes X_OK too.
       if (!statSync(candidate).isFile()) continue;
-      if (missing || identity(candidate) === identity(current)) return candidate;
+      if (!match || match(candidate)) return candidate;
     } catch {}
   }
-  return current;
+  return undefined;
+}
+
+export function executableOnPath(name, current, env = process.env) {
+  const identity = name === 'pi' ? piPackage : realpathSync;
+  const missing = !existsSync(current);
+  return findExecutableOnPath(name, env, missing ? undefined : candidate => identity(candidate) === identity(current)) ?? current;
 }
 
 /** PATH's Pi may be a wrapper, so run it directly rather than passing it to Node. */
