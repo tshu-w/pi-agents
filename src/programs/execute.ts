@@ -52,6 +52,7 @@ export interface ProgramRunResult {
 	outcome: ProgramOutcome;
 	result: AgentToolResult<unknown> & { isError?: boolean };
 	files: ProgramFiles;
+	aborted?: boolean;
 	abandoned?: boolean;
 	toolCalls: Promise<unknown>;
 }
@@ -302,9 +303,10 @@ export async function executeProgram(
 	} finally {
 		if (!scriptEnded) extras.ended();
 	}
+	const aborted = !extras.result?.ok && extras.result?.error.kind === "aborted";
 	const outcome: ProgramOutcome = extras.result?.ok
 		? "completed"
-		: extras.result?.error.kind === "timeout" || extras.result?.error.kind === "aborted" ? "stopped" : "failed";
+		: aborted || extras.result?.error.kind === "timeout" ? "stopped" : "failed";
 	// codemode marks calls cut off by the script ending only in its result, after the last update.
 	seen = (result.details as { calls?: CallRecord[] } | undefined)?.calls ?? seen;
 	if (own.length > 0) result.details = { ...(result.details as object | undefined), calls: merged() };
@@ -314,5 +316,5 @@ export async function executeProgram(
 		const stopped = [...seen.filter((call) => call.status === "cancelled"), ...cutOff];
 		if (stopped.length > 0) appendNote(result.content, `Calls still running when the script returned were cancelled; their effects are not undone: ${callNames(stopped, false)}`);
 	}
-	return { outcome, result, files, toolCalls: Promise.allSettled(toolCalls) };
+	return { outcome, result, files, ...(aborted && { aborted }), toolCalls: Promise.allSettled(toolCalls) };
 }

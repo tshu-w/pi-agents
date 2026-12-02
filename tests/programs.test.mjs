@@ -445,6 +445,24 @@ test("a timed-out Program whose notification a wait held keeps its timeout resul
 	await reopened.close();
 });
 
+test("a timed-out Program still cleaning up during shutdown keeps its timeout result after restart", async () => {
+	const root = await startRoot();
+	const timedOut = idOf(await root.text({ action: "run", background: true, code: "await agent({ name: 'slow' }).send('stuck')", timeout: 0.5 }));
+	const owner = globalThis[Symbol.for("pi-agents:runtime")].nodes.get(root.session.sessionManager.getSessionId());
+	const record = owner.programs.list().find((entry) => entry.id.startsWith(timedOut));
+	await until(() => root.state.busy === 1, "agent stuck");
+	await until(() => owner.programs.view(record.id)?.result?.details?.calls?.some((call) => call.status === "cancelled"), "timed out and cleaning up");
+	assert.equal(record.state, "running");
+	const file = root.sessionManager.getSessionFile();
+	const closing = root.close();
+	root.state.hold.open();
+	await closing;
+	const reopened = await startRoot(root.cwd, file);
+	const [reported] = notificationsOf(reopened.session);
+	assert.match(textOf(reported.content), new RegExp(`<program-result id="${timedOut}" status="stopped">\\nScript failed[\\s\\S]*?timed out[\\s\\S]*?</program-result>`));
+	await reopened.close();
+});
+
 test("agent() handles return answers and submitted values, and schema inputs fail without a valid submission after a reminder", async () => {
 	const root = await startRoot();
 	const schema = "{ type: 'object', properties: { n: { type: 'number' } }, required: ['n'] }";

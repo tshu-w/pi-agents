@@ -140,10 +140,10 @@ export class Programs {
 		this.persist(record);
 		this.hooks.changed();
 		program.done = run(update).then(
-			({ outcome, result, files, abandoned }) => {
+			({ outcome, result, files, abandoned, aborted }) => {
 				if (abandoned) program.abandoned = true;
 				if (!ended(record)) program.result = result;
-				this.end(program, outcome, result.content, result.isError === true, files);
+				this.end(program, outcome, result.content, result.isError === true, files, aborted);
 			},
 			(error: unknown) => this.end(program, "failed", [{ type: "text", text: `Script failed\nOutput:\nScript error:\n${error instanceof Error ? error.message : String(error)}` }], true),
 		).finally(release);
@@ -188,11 +188,11 @@ export class Programs {
 
 	async stop(program: Running, reason = "Program stopped"): Promise<boolean> {
 		if (ended(program.record)) return false;
-		program.silent = true;
+		if (!this.closing) program.silent = true;
 		program.controller?.abort(new Error(reason));
 		if (!await settlesBy(program.done!, Date.now() + CLEANUP_TIMEOUT_MS)) {
 			program.abandoned = true;
-			this.end(program, "stopped", [{ type: "text", text: "Script failed\nOutput:\n" }, { type: "text", text: CLEANUP_ERROR }], true);
+			this.end(program, "stopped", [{ type: "text", text: "Script failed\nOutput:\n" }, { type: "text", text: CLEANUP_ERROR }], true, undefined, true);
 			program.release?.();
 		}
 		if (program.abandoned) throw new Error(`Program ${this.label(program.record)} did not stop within the timeout and may still be running.`);
@@ -228,13 +228,16 @@ export class Programs {
 		if (errors.length > 0) throw new Error(errors.map((error) => error instanceof Error ? error.message : String(error)).join("\n"));
 	}
 
-	private end(program: Running, outcome: ProgramOutcome, content: Item[], isError: boolean, files?: ProgramFiles): void {
+	private end(program: Running, outcome: ProgramOutcome, content: Item[], isError: boolean, files?: ProgramFiles, aborted = false): void {
 		const { record } = program;
 		if (ended(record)) return;
 		record.state = outcome;
 		record.content = content;
 		record.isError = isError;
-		if (this.closing) record.offline = true;
+		if (this.closing && !program.silent) {
+			if (outcome === "stopped" && aborted) record.offline = true;
+			else record.undelivered = true;
+		}
 		program.result = { content, details: program.result?.details, isError };
 		const { calls, fullOutputPath } = (program.result.details ?? {}) as { calls?: unknown[]; fullOutputPath?: string };
 		if (calls?.length) record.calls = calls;
