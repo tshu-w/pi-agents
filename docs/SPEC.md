@@ -1,6 +1,6 @@
-# Pi Agents Specification
+# Pi Agents specification
 
-Pi Agents lets Agents in Pi discover, message, and wait for each other. Programs built on these operations are specified in PROGRAM.md.
+Pi Agents lets Agents in Pi discover, message, and wait for each other. Programs built on these operations are specified in [PROGRAM.md](PROGRAM.md).
 
 Terms follow Pi's [Pi Durable specification](https://github.com/earendil-works/pi/blob/main/packages/durable/docs/spec.md).
 
@@ -24,7 +24,7 @@ An owner can **wait** for answers to the inputs it sends to its owned Agents.
 
 `spawn` creates a named, owned Agent and sends it a first input. It accepts an optional working directory, model, thinking level, and forked context, and returns the Agent's ID. Names are unique among siblings.
 
-With `disown`, a root Agent's `spawn` starts a root Agent instead, detached in a host (HOSTS §4).
+With `disown`, a root Agent's `spawn` starts a root Agent instead, detached in a host ([HOSTS.md §4](HOSTS.md#4-attach-and-detach)).
 
 ### 2.2 send
 
@@ -34,7 +34,7 @@ An input to an Agent with a turn in progress is either answered by the current t
 
 A write is added at the recipient's next tool boundary, or at once if it is idle. A write can go to several Agents at once.
 
-When the user of a root Agent clears its queued messages, messages from other Agents stay queued. After an Agent's turn is stopped, messages from other Agents, notifications included, become writes until its next input from its user or owner. A message from its user while the turn is stopping waits for that input.
+When the user of a root Agent clears its queued messages, messages from other Agents stay queued. After an Agent's turn is stopped, messages from other Agents, notifications included, become writes until its next input from its user or owner. A message from its user while the turn is stopping waits for the next turn.
 
 ### 2.3 wait
 
@@ -58,7 +58,7 @@ An input to an offline Agent wakes it; a write to one is rejected.
 
 Owned Agents run independently of their owner's turns. When an owner goes offline, its owned Agents go offline too, from the bottom of the tree up, and their unfinished inputs end as `aborted`, as do inputs unfinished when a process exits. They return as `idle` when their owner is loaded again.
 
-On abort or when going offline, work that has not stopped within a timeout is abandoned: it no longer counts as live work and may keep running until the process exits; the timeout is reported.
+On abort or when going offline, work that has not stopped within a timeout is abandoned and no longer counts as live work. It may keep running until the process exits, and the runtime reports the timeout.
 
 A root Agent is `running` while it has a turn in progress or pending messages, or while its tree has live work (§7 Task panel); otherwise it is `idle`.
 
@@ -88,22 +88,22 @@ A recipient sees each message with its sender's name and ID.
 
 ### `agent`
 
-description:
+#### `description`
 
 Create, message, and coordinate Agents. `spawn` creates an Agent and sends its first input; `send` sends an input or a write to a visible Agent; `wait` waits for owned Agents to finish; `list` finds visible Agents; `abort` stops an owned Agent's current turn and queued inputs while keeping it available. An Agent is owned by its spawner unless spawned with `disown`. When an owned Agent finishes an input, its owner receives a notification with the result; the Agent goes offline when its owner does. A disowned Agent is an independent root Agent that replies to its spawner with `send`. Owned Agents under the same root share `${maxConcurrent}` execution slots and a limit of `${maxOutstanding}` inputs that have not ended. Inputs that start a new turn queue when all slots are busy; new inputs are rejected at the input limit.
 
-promptSnippet:
+#### `promptSnippet`
 
 Create, message, and coordinate Agents
 
-promptGuidelines:
+#### `promptGuidelines`
 
 - Use `agent(action='spawn', name=..., message=...)` for concrete, bounded work with a clear expected result. Keep the first message self-contained; use `context='fork'` only when the Agent needs the caller's conversation.
 - For independent work, start the Agents before waiting and partition tasks into non-overlapping responsibilities.
 - Use `agent(action='wait', ...)` when your next step or answer depends on Agent results. Prefer one longer wait over repeated short polling.
 - Keep Agents owned for bounded work; use `disown` for lasting work that should continue after you go offline.
 
-parameters:
+#### `parameters`
 
 - `action`: Operation and applicable parameters: `spawn(name, message, cwd?, context?, model?, thinkingLevel?, disown?)`, `send(target, message, deliverAs?)`, `wait(target?, timeout?)`, `list(query?, state?, limit?, offset?)`, or `abort(target)`.
 - `name`: Name of the new Agent for `spawn`; unique among the caller's Agents.
@@ -121,7 +121,7 @@ parameters:
 - `limit`: Maximum Agents returned by `list` (default: 20, max: 200).
 - `offset`: Number of Agents to skip for `list` (default: 0).
 
-results:
+#### Results
 
 In these formats, `<id>` is the Agent's short ID. Details use full IDs; arrays remain present when empty.
 
@@ -215,7 +215,7 @@ Details:
 
 For unnamed root Agents, show the ID without a name or parentheses.
 
-errors:
+#### Errors
 
 Invalid calls fail with an error. Errors that need a follow-up say what to do:
 
@@ -249,11 +249,11 @@ When an aborted turn does not stop within the timeout (§3), `abort` fails with 
 Agent <name> (<id>) did not stop within the timeout and may still be running.
 ```
 
-truncation:
+#### Truncation
 
 Text beyond Pi's output limits is truncated with Pi's native notice, and the full text is saved to a file whose path appears in the notice. A notification's result is truncated the same way and keeps its closing tag. Details retain metadata, `truncation`, and `fullOutputPath`.
 
-messages:
+#### Messages
 
 A notification to the owner:
 
@@ -294,7 +294,7 @@ Tasks (<N> live, /tasks to view)
   +<N> more
 ```
 
-The live work is the Agents under the current Agent that are not `idle`, including Programs' Agents, and the running background Programs. The rows list them as a tree in the order they started, each under its owner and each Program under its caller, with the owners needed to keep the tree. Rows that do not fit are counted in the last row. The time is how long the Agent's current turn or the Program has run, and the cost what the replies in that turn have cost, or for a Program, those of all the Agents under it, once there is any. When a reply has no price, the cost is the input and output tokens instead, like `7.3M tok`.
+The live work is the Agents under the current Agent that are not `idle`, including Programs' Agents, and the running background Programs. The rows list them as a tree in the order they started, each under its owner and each Program under its caller, with the owners needed to keep the tree. Rows that do not fit are counted in the last row. The time shows how long the Agent's current turn or the Program has run. Once any reply has a cost, the cost shows the total for that turn, or for a Program, the total across all Agents under it. When a reply has no price, the cost is the input and output tokens instead, like `7.3M tok`.
 
 The panel updates as states change, and its times each second. It is shown while it has a row. `/tasks panel` hides or shows it.
 
@@ -331,7 +331,7 @@ Expanding (`app.tools.expand`) shows them as Pi shows them by default.
 
 ### Task viewer
 
-`/tasks` lists the Agents under the current Agent, including Programs' Agents, its background Programs, and the running ones of those Agents, live ones first and newest first, with their state and latest activity, and opens the selected one in a viewer. A foreground Program is watched in its caller's conversation. An Agent or Program not owned by the current Agent is named with its owners, as `<name> ‹ <owner> ‹ …`, where a Program is `Program <id>`. The viewer follows an Agent's conversation as Pi's chat shows it, or a Program as it shows in the foreground, while the current Session keeps running.
+`/tasks` lists three groups under the current Agent: its owned Agents (including Programs' Agents), its background Programs, and the running background Programs of those Agents. Entries are ordered live first and newest first with their state and latest activity, and selecting one opens it in a viewer. A foreground Program is watched in its caller's conversation. An Agent or Program not owned by the current Agent is named with its owners, as `<name> ‹ <owner> ‹ …`, where a Program is `Program <id>`. The viewer follows an Agent's conversation as Pi's chat shows it, or a Program as it shows in the foreground, while the current Session keeps running.
 
 Text entered in an Agent's viewer is the user's input to it, sent as in Pi's editor; a Program takes no input.
 
@@ -362,10 +362,21 @@ Invalid settings produce a startup warning, and the defaults are used.
 
 ## 9. Runtime
 
+### Session persistence and locking
+
 Each Agent is a persistent Pi Session. A root Agent is an ordinary Session. An owned Agent is a child Session that records its owner and root, and runs in its owner's process.
+
+One runtime uses a Session at a time. If a Session is occupied at startup, Pi reports it and exits. If a root process cannot finish cleanup within a grace period on exit, it is forcibly terminated.
 
 An owned Agent can use its owner's MCP tools, with the same exposure. They use the owner's connections and run in the owned Agent's Session. MCP servers registered in an owned Agent are not connected.
 
-A delivered message enters the recipient's current branch. An offline root Agent is started in a host, detached, with its saved working directory and model and the current configuration (HOSTS §4). If a root process cannot finish cleanup within a grace period on exit, it is forcibly terminated. Before shutting down an idle Session, an extension can emit `session:busy` on `pi.events` with `{ busy: false }`; any extension with work in progress sets `busy` to `true`, as pi-agents does while the tree has live work. Before creating a spawned Agent's Session, pi-agents emits `agent:spawn` on `pi.events` with `{ id, spawnerId, disown, cwd, entries: [] }`: the IDs of the new Agent and its spawner, whether it is disowned, and the requested working directory. A listener can push `{ customType, data }` to `entries` to add custom entries to the Session, replace `cwd`, or set `error` to refuse the spawn with that message. One runtime uses a Session at a time. If a Session is occupied at startup, Pi reports it and exits.
+### Offline wake and delivery
 
-An accepted message is kept until it enters the recipient's Session. A message that may not have arrived is sent again; it enters the Session once.
+A delivered message enters the recipient's current branch. An offline root Agent is started in a host, detached, with its saved working directory and model and the current configuration ([HOSTS.md §4](HOSTS.md#4-attach-and-detach)).
+
+An accepted message is kept until it enters the recipient's Session. A message that may not have arrived is sent again and enters the Session once.
+
+### Extension events
+
+- `session:busy`: before shutting down an idle Session, an extension can emit `session:busy` on `pi.events` with `{ busy: false }`. Any extension with work in progress sets `busy` to `true`, as pi-agents does while the tree has live work.
+- `agent:spawn`: before creating a spawned Agent's Session, pi-agents emits `agent:spawn` on `pi.events` with `{ id, spawnerId, disown, cwd, entries: [] }`. A listener can push `{ customType, data }` to `entries` to add custom entries to the Session, replace `cwd`, or set `error` to refuse the spawn with that message.

@@ -1,4 +1,4 @@
-# Hosted Sessions
+# Hosted sessions
 
 ## 1. Overview
 
@@ -19,16 +19,11 @@ Files live in `${XDG_STATE_HOME:-~/.local/state}/pi/agents/`:
 - `main.json`: which Session is the main Agent of each entry name.
 - `mailboxes/`: each Session's messages not yet in it, and inputs it sent that have not ended.
 
-Sockets and Session locks go in `$XDG_RUNTIME_DIR/pi-agents/`. macOS has no `XDG_RUNTIME_DIR`, so there they go in `runtime/` under the state directory.
+Sockets and Session locks go in `$XDG_RUNTIME_DIR/pi-agents/`. When `XDG_RUNTIME_DIR` is unset (the default on macOS), they go in `runtime/` under the state directory.
 
 ## 2. Setup
 
-Install with npm to get the `pd` command, also named `pi-agents`, then have Pi load the extension from the same copy, so the command and the extension are always the same version:
-
-```sh
-npm install -g @tshu-w/pi-agents
-pi install "$(npm root -g)/@tshu-w/pi-agents"
-```
+Install `@tshu-w/pi-agents` globally and register the extension from that same copy so the `pd` command (also named `pi-agents`) and the extension stay on the same version. See [README.md](../README.md#install) for the install commands.
 
 `pd` runs whichever `pi` is on `PATH`. Sessions started with plain `pi` also load the extension, but run outside hosts and end with their terminal.
 
@@ -41,18 +36,22 @@ pi install "$(npm root -g)/@tshu-w/pi-agents"
   - `--new` starts a new main Agent for `<name>` even if it has one; later `pd main` opens the new one.
   - `--id` prints the main Agent's Session ID and does not open it; with none for `<name>`, it reports that on stderr and exits with status 1.
   - Neither takes the options that choose a Session, such as `-c` or `--session`.
-- Non-interactive starts (`-p`, `--mode json`, `--mode rpc`, piped stdin) work as in Pi, on the Session in a host, so several of them and an attached terminal can use one Session at once. Their commands act on that Session, as `abort` stops whichever turn is running. Unlike Pi:
-  - Dialogs are not sent to them. A dialog waits while a terminal is attached and is cancelled otherwise.
-  - Extensions see interactive mode, so what an extension writes to stdout does not reach them; `/program` prints as with `pi -p`.
-  - `new_session`, `switch_session`, `fork`, and `clone` move only the caller to the other Session.
-  - `-p` and `--mode json` wait until the Session is idle, then run their messages back to back. Their output covers their own turns, including input other clients add to them.
-  - `SIGINT`, `SIGTERM`, or `SIGHUP` (as from Ctrl+C, `kill`, or a closed terminal) makes `-p` and `--mode json` withdraw their prompts that have not started and stop their running turn, including input other clients added to it. Killed with `SIGKILL`, they leave their turn running.
-  - An RPC client that ends leaves its turn running. One whose Session stops opens it again; requests awaiting a response then fail.
-- `--no-session` starts and package commands (`pd install`, `pd update`, ...) run Pi directly.
+- `--no-session` starts and package commands (such as `pd install` and `pd update`) run Pi directly.
 
 A host keeps the options and environment of the process that started it, as Pi reads them only at startup.
 
 A Session running outside a host still appears in the workbench, but can be attached only after it exits.
+
+### Non-interactive modes
+
+Non-interactive starts (`-p`, `--mode json`, `--mode rpc`, and piped stdin) run on the hosted Session, so multiple clients and an attached terminal can share one Session at once. Their commands act on that Session; for example, `abort` stops whichever turn is running. Differences from plain Pi:
+
+- **Dialogs**: not sent to non-interactive clients. A dialog waits while a terminal is attached and is cancelled otherwise.
+- **Output**: extensions see interactive mode, so extension stdout does not reach non-interactive clients. `/program` prints as with `pi -p`.
+- **Session switching**: `new_session`, `switch_session`, `fork`, and `clone` move only the calling client to the other Session.
+- **`-p` and `--mode json`**: wait until the Session is idle, then run their messages back to back. Their output covers their own turns, including input other clients add to them.
+- **Signals**: `SIGINT`, `SIGTERM`, or `SIGHUP` (from Ctrl+C, `kill`, or a closed terminal) causes `-p` and `--mode json` to withdraw unstarted prompts and stop their running turn, including input other clients added to it. `SIGKILL` leaves the turn running.
+- **RPC clients**: ending an RPC client leaves its turn running. If its Session stops, the client reopens it and in-flight requests fail.
 
 ## 4. Attach and detach
 
@@ -68,7 +67,7 @@ Pi keeps running. To reattach: pd attach <session>
 
 A host disables Pi's suspend.
 
-A detached Session exits after 10 minutes with no live work in its tree, no extension answering `session:busy` (SPEC §9) as busy, and no `pd --mode rpc` connected. A message to a Session that is not running starts it in a host, detached.
+A detached Session exits after 10 minutes with no live work in its tree, no extension answering `session:busy` ([SPEC.md §9](SPEC.md#extension-events)) as busy, and no `pd --mode rpc` connected. A message to a Session that is not running starts it in a host, detached.
 
 ## 5. Workbench
 
@@ -78,7 +77,7 @@ Each row shows a root Session's name and what it did last. The name is the Sessi
 
 Rows are grouped by state, newest first in each group:
 
-- **Needs attention**: a dialog waiting for the user, or a finished turn the user has not seen, unless it answered another Agent's message with `send` and did not fail. A turn that failed after Pi's retries, or a host that exited abnormally, is marked failed.
+- **Needs attention**: a dialog waiting for the user, or an unseen finished turn. An unseen turn is excluded if it answered another Agent's message with `send` and did not fail. A turn that failed after Pi's retries, or a host that exited abnormally, is marked failed.
 - **Working**: the Session or its tree has live work.
 - **Completed**: everything else.
 
@@ -86,16 +85,23 @@ While a Session works, its icon spins. Otherwise the shape tells whether Pi is s
 
 A turn counts as seen once it has been shown in an attached terminal or a preview. Sessions from before the workbench start out seen. A Session that holds its lock but is not reporting to the daemon, as while its Pi exits, shows as unknown (`?`).
 
-Keys:
+### Keys
 
-- `Enter` (`tui.select.confirm`) attaches; detaching returns here.
-- `Space` previews the selected Session below the list: the conversation since the last compaction, without thinking. Each finished turn folds into one rule before its last reply, such as `─── Worked for 1m 23s, 6 steps: bash, read ───`. The preview follows the Session as it works. The input keeps `@<session>` at its start, so a message goes to the previewed Session. In the preview:
-  - With no message typed, `Enter` attaches, as `Ctrl+O` (`app.tools.expand`) always does.
-  - It scrolls as fullscreen mode does; with no message typed, `↑`/`↓` (`tui.select.up`/`tui.select.down`) scroll too.
-  - `Esc` (`tui.select.cancel`) clears a typed message; with none typed, it or `Space` closes the preview, as `Ctrl+Z` always does.
-- `Ctrl+X` stops the current turn, as `app.interrupt` does.
-- `Ctrl+D` (`app.session.delete`) removes the selected Session from the list. Its file stays, and `/resume` brings it back. An idle Session in a host that no terminal is attached to quits first; any other running Session must quit itself.
-- `Ctrl+Z` (`app.suspend`) exits the workbench, as detaching leaves a Session; every Session keeps running.
+| Key | Action |
+|---|---|
+| `Enter` (`tui.select.confirm`) | Attaches to the selected Session; detaching returns to the workbench |
+| `Space` | Opens or closes the preview for the selected Session |
+| `Ctrl+X` (`app.interrupt`) | Stops the current turn |
+| `Ctrl+D` (`app.session.delete`) | Removes the selected Session from the list; quits an idle unattached host first, while other running Sessions must quit themselves. The file stays and `/resume` brings it back |
+| `Ctrl+Z` (`app.suspend`) | Exits the workbench while keeping every Session running |
+
+### Preview
+
+`Space` shows the selected Session below the list: its conversation since the last compaction, without thinking. Each finished turn folds into one rule before its last reply, such as `─── Worked for 1m 23s, 6 steps: bash, read ───`. The preview follows the Session as it works, and the input keeps `@<session>` at its start so typed text goes to the previewed Session.
+
+- `Ctrl+O` (`app.tools.expand`) attaches; `Enter` also attaches when no message is typed.
+- Scrolling matches fullscreen mode; `↑`/`↓` (`tui.select.up`/`tui.select.down`) also scroll when no message is typed.
+- `Esc` (`tui.select.cancel`) clears a typed message; when the input is empty, `Esc` or `Space` closes the preview. `Ctrl+Z` always closes the preview.
 
 The input at the bottom:
 

@@ -1,6 +1,6 @@
-# Pi Agents Program Specification
+# Pi Agents program specification
 
-A Program is JavaScript that calls tools and Agents. Agents are defined in SPEC.md.
+A Program is JavaScript that calls tools and Agents. Agents are defined in [SPEC.md](SPEC.md).
 
 The `program` tool replaces Pi's `codemode` tool and keeps its script API, tool list, result format, and truncation. This document describes what Programs add.
 
@@ -12,7 +12,7 @@ A Program runs in the **foreground** or the **background**. In the foreground, t
 
 A Program is shown by its short ID: the shortest prefix of its ID, at least 8 characters, that none of the caller's other Programs' IDs starts with. A target is an ID or a unique ID prefix.
 
-Agents created with `agent()` belong to the Program: it gets their results from `send()`, without `wait` or notifications, and only it can abort them. Each of these Agents and the Agents under it see only one another, and no other Agent sees them. The user sees them in the task panel and `/tasks`, and can talk to them or interrupt them in the viewer; an interrupted input makes its `send()` throw. When the Program ends, their unfinished inputs end as `aborted`, and the Agents go offline for good, from the bottom up.
+Agents created with `agent()` belong to the Program. The Program receives their results from `send()` without `wait` or notifications, and only the Program can abort them. Each of these Agents and the Agents under it see only one another, and no other Agent sees them. The user sees them in the task panel and `/tasks`, and can message or interrupt them in the viewer; interrupting an input makes its `send()` throw. When the Program ends, their unfinished inputs end as `aborted`, and the Agents go offline permanently from the bottom up.
 
 A Program is `running` until it ends in one of three ways:
 
@@ -27,7 +27,7 @@ A Program is `running` until it ends in one of three ways:
 - `list` lists the caller's background Programs.
 - `stop` stops a running Program.
 
-When a background Program ends, the caller gets a notification with the result, unless it stopped the Program. `wait` ends as in SPEC §5.
+When a background Program ends, the caller gets a notification with the result, unless it stopped the Program. `wait` ends as in [SPEC.md §5](SPEC.md#5-results-and-notifications).
 
 ## 3. Program API
 
@@ -47,11 +47,11 @@ With `timeout`, an input that has not ended within that many seconds of `send()`
 
 When a Program ends, it cancels its unfinished tool calls and aborts its Agents' unfinished inputs, and waits for its Agents to go offline. It returns its result after cleanup. Work not stopped within the cleanup timeout is abandoned and may keep running; the Program's result and `stop` report it as an error, and the Program's state is unchanged.
 
-When the caller goes offline, its running Programs stop, as if it stopped them; so do those running when its process exits. They are reported in one notification when the caller is loaded again, delivered as a write.
+When the caller goes offline or its process exits, its running Programs stop as if the caller stopped them. They are reported in one notification delivered as a write when the caller is loaded again. Programs that ended before shutdown with their notification held by `wait` keep their original result in that report.
 
 ## 5. Limits
 
-A Program's Agents and the Agents under them count toward the caller's tree: they share its slots and `maxOutstanding` limit, as in SPEC §4. At `maxOutstanding`, `send()` throws.
+A Program's Agents and the Agents under them count toward the caller's tree: they share its slots and `maxOutstanding` limit, as in [SPEC.md §4](SPEC.md#4-visibility-and-limits). At `maxOutstanding`, `send()` throws.
 
 An owned caller gives up its slot while a foreground Program runs or while it waits for background Programs, and takes one again before continuing.
 
@@ -59,7 +59,7 @@ An owned caller gives up its slot while a foreground Program runs or while it wa
 
 ### `program`
 
-description:
+#### `description`
 
 Run JavaScript that composes tool calls and Agents; only its output and return value reach the caller. `run` runs a Program in the foreground, or in the background with `background`; `wait` waits for background Programs to end; `list` lists background Programs; `stop` stops a running Program. When a background Program ends, the caller receives a notification with the result.
 
@@ -67,7 +67,7 @@ Program code is the body of an async function. It calls the caller's tools throu
 
 `program` replaces the `codemode` tool; wherever `codemode` is mentioned, use `program`.
 
-[the script API of `codemode`, without its Model API]
+[the `codemode` script API and globals, including `models`]
 
 Agent API:
 ```ts
@@ -105,21 +105,19 @@ interface AgentHandle {
 declare function agent(options?: AgentOptions): AgentHandle;
 ```
 
-[the Model API of `codemode`]
-
 [the tool list, as set by `codemode.mode`]
 
-promptSnippet:
+#### `promptSnippet`
 
 Run JavaScript that composes tool calls and Agents
 
-promptGuidelines:
+#### `promptGuidelines`
 
 - Use `program(action='run', code=...)` to call tools or Agents several times without a model turn between the calls, for example to read many files, filter large tool output, fan out Agents, or loop until a condition holds.
 - Use `Promise.allSettled` for independent calls. Return only what the caller needs; use `text()` for progress worth reading.
 - Use `background=true` for long Programs, and `program(action='wait', ...)` when your next step or answer depends on their results.
 
-parameters:
+#### `parameters`
 
 - `action`: Operation and applicable parameters: `run(code, background?, timeout?)`, `wait(target?, timeout?)`, `list(limit?, offset?)`, or `stop(target)`.
 - `code`: JavaScript async-function body for `run`.
@@ -129,7 +127,7 @@ parameters:
 - `limit`: Maximum Programs returned by `list` (default: 20, max: 200).
 - `offset`: Number of Programs to skip for `list` (default: 0).
 
-results:
+#### Results
 
 In these formats, `<id>` is the Program's short ID.
 
@@ -147,7 +145,7 @@ Program <id> started.
 Program <id> moved to the background.
 ```
 
-`wait` returns as `agent` `wait` does (SPEC §6), naming the Programs still running:
+`wait` returns as `agent` `wait` does ([SPEC.md §6](SPEC.md#results)), naming the Programs still running:
 
 ```text
 Wait completed.
@@ -201,7 +199,7 @@ and the Program's result ends with:
 Cleanup error: some of the Program's work did not stop within the timeout and may still be running.
 ```
 
-errors:
+#### Errors
 
 Invalid calls fail with an error. Errors that need a follow-up say what to do:
 
@@ -213,11 +211,11 @@ No Program matches "<target>". Use list to find Programs.
 "<target>" matches several Programs: <id>, ... Retry with a longer ID prefix.
 ```
 
-truncation:
+#### Truncation
 
-A notification's result beyond Pi's output limits is truncated as in SPEC §6 and keeps its closing tag.
+A notification's result beyond Pi's output limits is truncated as in [SPEC.md §6](SPEC.md#truncation) and keeps its closing tag.
 
-messages:
+#### Messages
 
 A notification to the caller, followed by the result's images:
 
@@ -229,10 +227,13 @@ A notification to the caller, followed by the result's images:
 
 ## 7. Human interface
 
-The task panel (SPEC §7) lists running background Programs. `/tasks` opens a background Program in the task viewer (SPEC §7).
+The task panel ([SPEC.md §7](SPEC.md#task-panel)) lists running background Programs. `/tasks` opens a background Program in the task viewer ([SPEC.md §7](SPEC.md#task-viewer)).
 
 `/program <path> [args]` runs the script in a file as a foreground Program of the current Agent, with the text after the path as the global `args`. Like a `!` command, it and its result join the context without starting a turn. With `pi -p`, the result is printed, and Pi exits with status 1 if the run fails.
 
 ## 8. Configuration
 
-`program` is inactive by default, like `codemode`; enable it with `"defaultTools": ["+program"]` or `--tools`. `/program` does not need it. MCP treats `program` as `codemode`: it activates `program` when its servers need a script tool and neither is active, unless `autoEnableCodemode` is false, and a Program waits for the MCP servers its code names. When both `program` and `codemode` are active, Pi warns once per Session, since they do a similar job. `codemode.mode` decides how the tool list is presented, as for `codemode`. `--program-only` activates `program` and uses `only` for the process, including its owned Agents.
+- **Enabling `program`**: inactive by default, like `codemode`. Enable it with `"defaultTools": ["+program"]` or `--tools`. `/program` does not require it.
+- **MCP integration**: MCP treats `program` as `codemode`. It activates `program` when its servers need a script tool and neither is active (unless `autoEnableCodemode` is false), and a Program waits for the MCP servers its code names.
+- **Dual activation**: when both `program` and `codemode` are active, Pi warns once per Session.
+- **Tool list mode**: `codemode.mode` controls how the tool list is presented, as for `codemode`. `--program-only` activates `program` and uses `only` for the process, including its owned Agents.
