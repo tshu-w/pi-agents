@@ -562,7 +562,7 @@ export async function workbench({ pi: executable, paths, sessionDir }) {
       watcher.close();
       const current = sessions.find(other => other.id === session.id);
       if (stream && current?.attention && current.finishedAt === shownAt) {
-        stream.send({ type: 'see', id: session.id });
+        stream.send({ type: 'see', id: session.id, at: shownAt });
         const seen = { ...current, attention: undefined };
         if (stateOf(seen) !== stateOf(current)) {
           const choices = selectable();

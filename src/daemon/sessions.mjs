@@ -77,10 +77,12 @@ export async function createSessions(paths, sessionDir) {
       (marks[id] ??= {}).listed = true;
       save();
     },
-    see(id) {
+    see(id, at) {
       const mark = marks[id];
-      if (!mark?.last || (mark.seen ?? 0) >= mark.last.at) return;
-      mark.seen = mark.last.at;
+      if (!mark?.last) return;
+      if (at === undefined) at = mark.last.at;
+      if (!Number.isFinite(at) || at > mark.last.at || (mark.seen ?? 0) >= at) return;
+      mark.seen = at;
       save();
     },
     hide(id) {

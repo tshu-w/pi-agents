@@ -43,7 +43,20 @@ test('a turn that ends while no terminal is attached needs attention until one a
   // Removing a Session from the list also clears its unseen turn.
   sessions.hide('c');
   assert.deepEqual(await attention(), { a: 'failed', b: undefined, d: 'done' });
-  // A previewed Session's turn is seen.
+  // A previewed Session's turn is seen, but not a later one the preview has not shown.
+  sessions.update({ id: 'd', sessionFile: outside, attached: false, turn: { at: 2, failed: false } });
+  sessions.end('d');
+  sessions.see('d', 1);
+  sessions.see('d', null);
+  assert.deepEqual(await attention(), { a: 'failed', b: undefined, d: 'done' });
+  sessions.see('d', 2);
+  assert.deepEqual(await attention(), { a: 'failed', b: undefined, d: undefined });
+  // A turn the daemon does not know yet is not seen ahead of time.
+  sessions.see('d', 4);
+  sessions.update({ id: 'd', sessionFile: outside, attached: false, turn: { at: 3, failed: false } });
+  sessions.end('d');
+  assert.deepEqual(await attention(), { a: 'failed', b: undefined, d: 'done' });
+  // A workbench from before `at` sees the latest turn.
   sessions.see('d');
   assert.deepEqual(await attention(), { a: 'failed', b: undefined, d: undefined });
   await sessions.saved();

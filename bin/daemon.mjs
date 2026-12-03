@@ -193,7 +193,7 @@ function openWorkbench(channel) {
     if (typeof message?.id !== 'string') return;
     if (message.type === 'interrupt') channels.get(message.id)?.send({ type: 'interrupt', id: message.id });
     else if (message.type === 'show' || message.type === 'hide' || message.type === 'see') {
-      sessions[message.type](message.id);
+      sessions[message.type](message.id, message.at);
       changed();
     }
   });
