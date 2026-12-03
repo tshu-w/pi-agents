@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.7.0] - 2026-12-03
 
 ### Added
 
@@ -12,6 +12,14 @@
 - A Program's input with a `schema` whose turn ends without `submit_result` reminds the Agent once before it fails.
 - `list` previews a running, waiting, or queued Agent's latest tool call, as `name(argument=value, …)`, or text, unless its latest request is newer; `/tasks` shows tool calls the same way.
 - `list` no longer prefixes answers with `answer:`.
+
+### Fixed
+
+- Recover host/daemon launch paths after Node or Pi runtime upgrades, and skip same-named directories when resolving executables on `PATH`.
+- Align `codemode` globals and ANSI handling with Pi 1.7, and canonicalize lock paths.
+- Fix scheduler `suspend`/`resume` races, `spawn` during shutdown, empty turn cancellation on `userQueue` withdrawal, `abort`-window `steer` queueing, and `wait` retry on transient notify failure.
+- Preserve timed-out background Program results across shutdown and restart, isolate `/program` shutdown cleanup, prevent aborted foreground runs from moving to the background, and keep `program.code` after `restore`.
+- Fix host PTY resize timing and post-exit `EBADF`, workbench disconnect and `preview` watcher leaks, split-chunk detach/alt-screen detection, RPC malformed-command handling, and `readLines` frame-size enforcement.
 
 ## [0.6.1] - 2026-11-11
 
