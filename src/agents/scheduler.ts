@@ -76,7 +76,8 @@ export class TreeScheduler {
 
 	async resume(rootId: string, id: string, maximum: number, signal?: AbortSignal): Promise<void> {
 		const suspended = this.suspendedByRoot.get(rootId);
-		const state = suspended?.get(id);
+		if (!suspended) return;
+		const state = suspended.get(id);
 		if (!state) return;
 		state.count -= 1;
 		while (true) {
