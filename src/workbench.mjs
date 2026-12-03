@@ -414,6 +414,7 @@ export async function workbench({ pi: executable, paths, sessionDir }) {
           onMessage(message) {
             if (message?.type !== 'sessions' || !Array.isArray(message.sessions)) return;
             sessions = message.sessions;
+            pane?.sync();
             ui.requestRender();
           },
           onClose() {
@@ -580,6 +581,15 @@ export async function workbench({ pi: executable, paths, sessionDir }) {
       session,
       mention: `@${mention(session)} `,
       close,
+      // A turn reported after the shown messages were read: they may already include it.
+      sync() {
+        if (finishedAt() === shownAt) return;
+        if (reading) stale = true;
+        else {
+          clearTimeout(timer);
+          timer = setTimeout(refresh);
+        }
+      },
       invalidate() { body.invalidate(); },
       render(width, max) {
         if (busy !== working()) {
@@ -628,6 +638,7 @@ export async function workbench({ pi: executable, paths, sessionDir }) {
         return true;
       },
     };
+    pane.sync();
     editor.setText(pane.mention);
     ui.requestRender(true);
   }

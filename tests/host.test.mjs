@@ -41,7 +41,7 @@ Object.assign(process.env, {
 const { until, PI_PACKAGE } = await import("./pi.mjs");
 const { statePaths } = await import("../src/roots/paths.mjs");
 const { hostSessionFile, listHosts } = await import("../src/host/client.mjs");
-const { request } = await import("../src/roots/transport.mjs");
+const { openStream, request } = await import("../src/roots/transport.mjs");
 const { readSessionId } = await import("../src/roots/guard.mjs");
 const paths = statePaths();
 const client = fileURLToPath(new URL("../bin/pd.mjs", import.meta.url));
@@ -192,6 +192,14 @@ test("closing a preview marks its Session seen, and the next Session takes its r
 	await until(() => workbench.text().includes(`@${second}`), "preview");
 	await delay(500);
 	assert.equal(seen(second), false);
+	// A turn reported after the preview last read the file, which already holds it.
+	const reporter = await openStream(paths.daemon, { action: "stream", role: "session" }, {});
+	const at = mark(second).last.at + 1;
+	reporter.send({ type: "state", state: { id: ids[second], attached: false, turn: { at, failed: false } } });
+	reporter.send({ type: "end", id: ids[second] });
+	reporter.close();
+	await until(() => mark(second).last.at === at, "the later turn");
+	await delay(1000);
 	workbench.child.write(" ");
 	await until(() => seen(second), "seen by the daemon");
 	await until(() => new RegExp(`❯ \\S+ ${third}`).test(workbench.text()) && pointer() === row, "the third Session on the row");
