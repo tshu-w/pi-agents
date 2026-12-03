@@ -1,6 +1,6 @@
 import { getPackageDir, SessionManager, type AgentSession, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { randomUUID } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { admit, agentSession, forwardUI, lane, type Job, type Lane } from "./rpc-patches.ts";
@@ -23,6 +23,7 @@ function branch(manager: SessionManager, leafId: string | null, parentSession: s
 	if (leafId) copy.createBranchedSession(leafId);
 	const header = { ...copy.getHeader()!, parentSession };
 	const file = join(manager.getSessionDir(), `${header.timestamp.replace(/[:.]/g, "-")}_${header.id}.jsonl`);
+	mkdirSync(manager.getSessionDir(), { recursive: true });
 	writeFileSync(file, [header, ...copy.getEntries()].map((entry) => `${JSON.stringify(entry)}\n`).join(""), { flag: "wx" });
 	return file;
 }

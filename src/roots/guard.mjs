@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { closeSync, openSync, readFileSync, readSync, writeFileSync } from 'node:fs';
+import { closeSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync } from 'node:fs';
 import { acquireLock, canonicalPath, SessionOccupiedError } from './locks.mjs';
 import { resolvePath } from './paths.mjs';
 
@@ -158,6 +158,7 @@ export function installGuard({ SessionManager, AgentSession, AgentSessionRuntime
         const manager = SessionManager.create(cwd, dir, options);
         const header = { ...manager.getHeader(), parentSession: sourcePath };
         const content = [header, ...entries.filter(entry => entry.type !== 'session')];
+        mkdirSync(manager.getSessionDir(), { recursive: true });
         writeFileSync(manager.getSessionFile(), `${content.map(entry => JSON.stringify(entry)).join('\n')}\n`, { flag: 'wx' });
         manager.setSessionFile(manager.getSessionFile());
         result = manager;
