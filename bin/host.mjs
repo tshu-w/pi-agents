@@ -52,7 +52,7 @@ function completed(data) {
 const COLOR_SCHEME_REPORT = /\x1b\[\?997;([12])n/;
 const COLOR_SCHEME_WAIT_MS = 300;
 let colorScheme = '1';
-let session, terminal, control, child;
+let session, terminal, control, child, exited = false, redrawTimer;
 
 await prepareDirectory(paths.runtime);
 rmSync(socketPath, { force: true });
@@ -76,6 +76,8 @@ function start({ cols, rows }) {
     terminal?.socket.write(frame(FRAME.data, data));
   });
   child.onExit(({ exitCode }) => {
+    exited = true;
+    clearTimeout(redrawTimer);
     // No terminal saw why Pi failed, so its last screen goes to the log.
     if (!attachedOnce && exitCode !== 0) {
       const buffer = mirror.buffer.active;
@@ -91,9 +93,15 @@ function start({ cols, rows }) {
     }, 100);
   });
 }
+function resizeChild(cols, rows) {
+  if (!child || exited) return;
+  try { child.resize(cols, rows); }
+  catch (error) { if (!/\bEBADF\b/.test(error?.message ?? '')) throw error; }
+}
 function resize({ cols, rows }) {
+  clearTimeout(redrawTimer);
   mirror.resize(cols, rows);
-  child.resize(cols, rows);
+  resizeChild(cols, rows);
 }
 
 // Moves the cursor below the screen's content, so what the terminal prints next does not overwrite it.
@@ -129,11 +137,11 @@ function attach(socket, size) {
   // Pi re-queries the terminal's colors when it receives a color scheme report.
   if (modes.get('\x1b[?2031') === '\x1b[?2031h') {
     socket.write(frame(FRAME.data, '\x1b[?996n'));
-    setTimeout(() => { if (terminal === next && !next.colorReply) child.write(`\x1b[?997;${colorScheme}n`); }, COLOR_SCHEME_WAIT_MS);
+    setTimeout(() => { if (terminal === next && !next.colorReply && !exited) child.write(`\x1b[?997;${colorScheme}n`); }, COLOR_SCHEME_WAIT_MS);
   }
   // A size change makes Pi redraw, which brings back images the mirror cannot keep.
-  child.resize(Math.max(size.cols - 1, 1), size.rows);
-  setTimeout(() => { if (terminal === next) child.resize(size.cols, size.rows); }, 100);
+  resizeChild(Math.max(size.cols - 1, 1), size.rows);
+  redrawTimer = setTimeout(() => { if (terminal === next) resizeChild(mirror.cols, mirror.rows); }, 100);
 }
 
 function status() {
@@ -153,7 +161,7 @@ const server = net.createServer(socket => {
     else if (type === FRAME.data && terminal?.socket === socket) {
       const reply = body.toString('latin1').match(COLOR_SCHEME_REPORT);
       if (reply) { terminal.colorReply = true; colorScheme = reply[1]; }
-      child.write(body);
+      if (child && !exited) child.write(body);
     } else if (type === FRAME.control) {
       control = socket;
       const message = json(body);

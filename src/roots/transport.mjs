@@ -112,6 +112,7 @@ function readLines(socket, onLine, onInvalid, limit) {
   socket.on('data', chunk => {
     let start = 0;
     for (let newline; (newline = chunk.indexOf(10, start)) >= 0; start = newline + 1) {
+      if (size + (newline - start) + 1 > limit) return onInvalid();
       const line = Buffer.concat([...pending, chunk.subarray(start, newline)]).toString('utf8');
       pending = [];
       size = 0;

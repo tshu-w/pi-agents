@@ -499,6 +499,7 @@ export async function workbench({ pi: executable, paths, sessionDir }) {
         await delay(100);
       }
     } else if (session.status !== 'idle') return say(`Quit ${named(session)} before removing it.`, 'warning');
+    if (!stream) return;
     stream.send({ type: 'hide', id: session.id });
     if (pane?.session.id === session.id) pane.close();
     const choices = selectable();
@@ -508,11 +509,18 @@ export async function workbench({ pi: executable, paths, sessionDir }) {
     say(`Removed ${named(session)}; /resume brings it back.`);
   }
 
+  let previewToken = 0;
   async function preview(session) {
     if (!session?.sessionFile) return;
+    const token = ++previewToken;
     let messages;
     try { messages = await branchMessages(pi, session.sessionFile); }
-    catch (error) { return say(error.message, 'error'); }
+    catch (error) {
+      if (token !== previewToken) return;
+      return say(error.message, 'error');
+    }
+    if (token !== previewToken || quitting || mode.kind !== 'list' || !sessions.some(other => other.id === session.id)) return;
+    pane?.close();
     const working = () => ['working', 'blocked'].includes(sessions.find(other => other.id === session.id)?.status ?? session.status);
     let busy = working();
     const show = () => conversation(modules, messages, { outputPad: settings.getOutputPad(), working: busy });

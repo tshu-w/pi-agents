@@ -15,6 +15,8 @@ const START_TIMEOUT_MS = 10000;
 const RESET = '\x1b[<u\x1b[>4;0m\x1b[?2004l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1004l\x1b[?2031l\x1b[?25h\x1b[0m\x1b]7501;state=clear\x1b\\\x1b]9;4;0\x07';
 const ALT_SCREEN = /\x1b\[\?1049([hl])/g;
 const KEYS = /\x1b\[[0-?]*[ -/]*[@-~]|\x1bO[\s\S]|\x1b?[\s\S]/g;
+const INCOMPLETE_KEY = /(?:\x1b\[[0-?]*[ -/]*|\x1bO)$/;
+const KEY_FLUSH_MS = 20;
 // The terminal's reply to the device status query (`\x1b[5n`), which pi-tui does not send, unlike `\x1b[c`.
 const STATUS_QUERY = '\x1b[5n';
 const STATUS_OK = /\x1b\[0n/;
@@ -134,16 +136,41 @@ export function attach(socketPath, { isDetach, onAttach, drainInput = true, stdi
     const socket = net.connect(socketPath);
     const size = () => ({ cols: stdout.columns, rows: stdout.rows });
     const onResize = () => socket.write(frame(FRAME.resize, size()));
-    const onInput = data => {
-      const encoding = typeof data === 'string' ? 'utf8' : 'latin1';
-      const keys = data.toString(encoding).match(KEYS) ?? [];
+    let inputPending = '', inputTimer;
+    const flushKeys = text => {
+      if (!text) return false;
+      const keys = text.match(KEYS) ?? [];
       const at = keys.findIndex(isDetach);
-      if (at < 0) return socket.write(frame(FRAME.data, data));
-      if (at > 0) socket.write(frame(FRAME.data, Buffer.from(keys.slice(0, at).join(''), encoding)));
+      if (at < 0) {
+        socket.write(frame(FRAME.data, Buffer.from(text, 'latin1')));
+        return false;
+      }
+      if (at > 0) socket.write(frame(FRAME.data, Buffer.from(keys.slice(0, at).join(''), 'latin1')));
       socket.write(frame(FRAME.detached));
+      return true;
     };
-    let result, connected = false, altScreen = false, attached = false;
+    const onInput = data => {
+      clearTimeout(inputTimer);
+      inputTimer = undefined;
+      const text = inputPending + (typeof data === 'string' ? Buffer.from(data, 'utf8') : data).toString('latin1');
+      inputPending = '';
+      const tail = INCOMPLETE_KEY.exec(text);
+      const split = tail && tail[0].length <= 64 ? tail.index : text.length;
+      if (flushKeys(text.slice(0, split))) return;
+      if (split < text.length) {
+        inputPending = text.slice(split);
+        inputTimer = setTimeout(() => {
+          const pending = inputPending;
+          inputPending = '';
+          inputTimer = undefined;
+          flushKeys(pending);
+        }, KEY_FLUSH_MS);
+      }
+    };
+    let result, connected = false, altScreen = false, altTail = '', attached = false;
     async function finish() {
+      clearTimeout(inputTimer);
+      inputPending = '';
       stdout.off('resize', onResize);
       stdin.off('data', onInput);
       if (connected) {
@@ -169,7 +196,9 @@ export function attach(socketPath, { isDetach, onAttach, drainInput = true, stdi
     });
     readFrames(socket, (type, body) => {
       if (type === FRAME.data) {
-        for (const [, mode] of body.toString('latin1').matchAll(ALT_SCREEN)) altScreen = mode === 'h';
+        const text = altTail + body.toString('latin1');
+        for (const [, mode] of text.matchAll(ALT_SCREEN)) altScreen = mode === 'h';
+        altTail = text.slice(-7);
         stdout.write(body);
         if (!attached) {
           attached = true;

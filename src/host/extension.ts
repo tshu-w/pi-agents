@@ -36,7 +36,7 @@ export function hostExtension(pi: ExtensionAPI, { treeIdle, rpcClients }: { tree
 		readFrames(connection, (type: number, body: Buffer) => {
 			if (type !== FRAME.control || json(body).type !== "attached" || json(body).attached === attached) return;
 			attached = json(body).attached;
-			for (const listener of listeners) listener();
+			for (const listener of [...listeners]) listener();
 		});
 		return connection;
 	};

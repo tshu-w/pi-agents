@@ -269,7 +269,7 @@ async function rpc({ start, open, dist }) {
   const { attachJsonlLineReader } = await dist('modes/rpc/jsonl.js');
   let current, reopening, queue = Promise.resolve();
   const enqueue = task => { queue = queue.then(task).catch(fail); };
-  const failure = (command, error) => ({ id: command.id, type: 'response', command: command.type, success: false, error });
+  const failure = (command, error) => ({ id: command?.id, type: 'response', command: command?.type, success: false, error });
 
   function fail(error) {
     process.stderr.write(`${error.message}\n`);
@@ -282,7 +282,7 @@ async function rpc({ start, open, dist }) {
       onMessage(value) {
         if (conn.retired) return;
         if (value.type === 'response') {
-          const at = conn.pending.findIndex(entry => entry.command.id === value.id && entry.command.type === value.command);
+          const at = conn.pending.findIndex(entry => entry.command?.id === value.id && entry.command?.type === value.command);
           const [entry] = at >= 0 ? conn.pending.splice(at, 1) : [];
           if (entry?.resolve) return entry.resolve(value);
         }
@@ -345,7 +345,13 @@ async function rpc({ start, open, dist }) {
     catch (error) {
       return write({ type: 'response', command: 'parse', success: false, error: `Failed to parse command: ${error.message}` });
     }
-    if (command?.type === 'switch_session') {
+    if (!command || typeof command !== 'object' || Array.isArray(command)) {
+      return write({ type: 'response', command: 'parse', success: false, error: 'Failed to parse command: Expected a JSON object' });
+    }
+    if (command.type === 'switch_session') {
+      if (typeof command.sessionPath !== 'string' || !command.sessionPath) {
+        return write(failure(command, 'Missing sessionPath'));
+      }
       const file = resolve(command.sessionPath);
       const cwd = readSessionHeader(file)?.cwd ?? current.status.cwd;
       return move(command, file, cwd, { id: command.id, type: 'response', command: command.type, success: true, data: { cancelled: false } });

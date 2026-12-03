@@ -342,3 +342,24 @@ test('the daemon waits for another Pi holding an offline recipient\'s Session in
   const [code] = await once(child, 'exit');
   assert.equal(code, 0, output);
 });
+
+test('stream readLines rejects a complete line exceeding 1 MiB', async t => {
+  const directory = await mkdtemp('/tmp/pa-limit-');
+  const path = join(directory, 's');
+  const received = [];
+  const server = await listen(path, {
+    status: () => ({ ready: true }),
+    stream: (_role, stream) => {
+      stream.onMessage(value => received.push(value));
+      return new Promise(resolve => stream.signal.addEventListener('abort', resolve, { once: true }));
+    },
+  });
+  t.after(async () => { await server.close(); await rm(directory, { recursive: true, force: true }); });
+  const socket = net.connect(path);
+  await once(socket, 'connect');
+  socket.write(`${JSON.stringify({ action: 'stream', role: 'workbench' })}\n`);
+  await once(socket, 'data');
+  socket.write(`${JSON.stringify({ data: 'x'.repeat(1024 * 1024) })}\n`);
+  await once(socket, 'close');
+  assert.deepEqual(received, []);
+});

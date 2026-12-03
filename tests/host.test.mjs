@@ -598,3 +598,168 @@ test("dialogs follow the terminal attached to a host an RPC client started, afte
 	for (const host of await listHosts(paths)) process.kill(host.pid, "SIGTERM");
 	await until(async () => (await listHosts(paths)).length === 0, "host exit");
 });
+
+test("host redraw timer preserves newer resize and post-exit resize keeps FRAME.exited", async () => {
+	const { startHost } = await import("../src/host/client.mjs");
+	const { FRAME, frame, json, readFrames } = await import("../src/host/frames.mjs");
+	const net = await import("node:net");
+
+	// 1. A resize arriving during the 100ms attach redraw window is not overwritten by the old attach size.
+	const resizeScript = join(home, "resize.mjs");
+	writeFileSync(resizeScript, `process.stdout.on("resize", () => process.stdout.write(\`SIZE:\${process.stdout.columns}x\${process.stdout.rows}\\n\`));
+	process.stdout.write("READY\\n");
+	setInterval(() => {}, 1000);`);
+	const resizeSocket = await startHost(paths, { pi: process.execPath, args: [resizeScript], cwd: home, cols: 80, rows: 24, env: { ...process.env, NODE_OPTIONS: "" } });
+	await delay(150);
+	const c1 = net.connect(resizeSocket);
+	let out = "";
+	readFrames(c1, (type, body) => { if (type === FRAME.data) out += body.toString(); });
+	c1.write(frame(FRAME.attach, { cols: 80, rows: 24 }));
+	await delay(20);
+	c1.write(frame(FRAME.resize, { cols: 110, rows: 35 }));
+	await delay(200);
+	const sizes = [...out.matchAll(/SIZE:(\d+x\d+)/g)].map((m) => m[1]);
+	assert.equal(sizes.at(-1), "110x35");
+	c1.destroy();
+	process.kill(Number(/h-(\d+)\.sock$/.exec(resizeSocket)[1]), "SIGTERM");
+
+	// 2. A FRAME.resize arriving within 100ms after child exit does not crash the host or lose FRAME.exited.
+	const exitScript = join(home, "exit-soon.mjs");
+	writeFileSync(exitScript, `setTimeout(() => process.exit(7), 50);`);
+	const exitSocket = await startHost(paths, { pi: process.execPath, args: [exitScript], cwd: home, cols: 80, rows: 24, env: { ...process.env, NODE_OPTIONS: "" }, waitForTerminal: true });
+	const c2 = net.connect(exitSocket);
+	let exited;
+	const closed = new Promise((resolve) => c2.on("close", resolve));
+	readFrames(c2, (type, body) => { if (type === FRAME.exited) exited = json(body); });
+	c2.write(frame(FRAME.attach, { cols: 80, rows: 24 }));
+	await delay(70);
+	c2.write(frame(FRAME.resize, { cols: 90, rows: 30 }));
+	await closed;
+	assert.equal(exited?.exitCode, 7);
+});
+
+test("attach handles split ALT_SCREEN and Kitty detach sequences across chunks", async () => {
+	const { attach } = await import("../src/host/client.mjs");
+	const { FRAME, frame, readFrames } = await import("../src/host/frames.mjs");
+	const { EventEmitter } = await import("node:events");
+	const net = await import("node:net");
+	const socketPath = join(home, "mock-host.sock");
+	let detached = false;
+	const received = [];
+	const server = net.createServer((socket) => {
+		readFrames(socket, (type, body) => {
+			if (type === FRAME.attach) {
+				socket.write(frame(FRAME.data, "\x1b[?10"));
+				socket.write(frame(FRAME.data, "49hhello"));
+			} else if (type === FRAME.data) {
+				received.push(body.toString("latin1"));
+			} else if (type === FRAME.detached) {
+				detached = true;
+				socket.end(frame(FRAME.detached, { reason: "detach" }));
+			}
+		});
+	});
+	await new Promise((resolve) => server.listen(socketPath, resolve));
+	const stdin = Object.assign(new EventEmitter(), { setRawMode() {}, resume() {}, pause() {} });
+	let written = "";
+	const stdout = Object.assign(new EventEmitter(), { columns: 80, rows: 24, write(chunk) { written += chunk.toString(); } });
+	const attached = Promise.withResolvers();
+	const result = attach(socketPath, {
+		isDetach: (seq) => seq === "\x1b[122;5u",
+		onAttach: () => attached.resolve(),
+		drainInput: false,
+		stdin,
+		stdout,
+	});
+	await attached.promise;
+	await delay(20);
+	stdin.emit("data", Buffer.from("\x1b"));
+	await delay(10);
+	stdin.emit("data", Buffer.from("x"));
+	await delay(10);
+	stdin.emit("data", Buffer.from("\x1b[122;"));
+	stdin.emit("data", Buffer.from("5u"));
+	assert.deepEqual(await result, { reason: "detach" });
+	assert.deepEqual(received, ["\x1b", "x"]);
+	assert.equal(detached, true);
+	assert.ok(written.includes("\x1b[?1049l"));
+	server.close();
+});
+
+test("RPC client returns errors for JSON null and switch_session without sessionPath", async () => {
+	const client = rpc([]);
+	assert.equal((await client.call({ type: "get_state" })).success, true);
+	// Send JSON null directly.
+	const child = spawn(process.execPath, [fileURLToPath(new URL("../bin/pd.mjs", import.meta.url)), "--mode", "rpc"], { cwd: home, env: process.env, stdio: ["pipe", "pipe", "pipe"] });
+	const responses = [];
+	let buf = "";
+	child.stdout.on("data", (chunk) => {
+		buf += chunk;
+		for (let at; (at = buf.indexOf("\n")) >= 0; buf = buf.slice(at + 1)) responses.push(JSON.parse(buf.slice(0, at)));
+	});
+	child.stdin.write("null\n");
+	child.stdin.write(`${JSON.stringify({ id: "bad-switch", type: "switch_session" })}\n`);
+	child.stdin.write(`${JSON.stringify({ id: "ok", type: "get_state" })}\n`);
+	await until(() => responses.some((r) => r.type === "response" && r.id === "ok"), "ok response");
+	assert.equal(responses.find((r) => r.type === "response" && r.command === "parse")?.success, false);
+	assert.equal(responses.find((r) => r.type === "response" && r.id === "bad-switch")?.success, false);
+	assert.equal(responses.find((r) => r.type === "response" && r.id === "ok")?.success, true);
+	child.stdin.end();
+	assert.equal(await new Promise((resolve) => child.on("exit", resolve)), 0);
+	assert.equal(await client.end(), 0);
+	for (const host of await listHosts(paths)) process.kill(host.pid, "SIGTERM");
+	await until(async () => (await listHosts(paths)).length === 0, "host exit");
+});
+
+test("hostExtension onChange invokes remaining listeners when one unsubscribes", async () => {
+	const { FRAME, frame } = await import("../src/host/frames.mjs");
+	const { registerHooks } = await import("node:module");
+	const { pathToFileURL } = await import("node:url");
+	const net = await import("node:net");
+	const hooks = registerHooks({
+		resolve(specifier, context, nextResolve) {
+			if (specifier === "@earendil-works/pi-coding-agent") return { url: pathToFileURL(join(PI_PACKAGE, "dist/index.js")).href, shortCircuit: true };
+			return nextResolve(specifier, context);
+		},
+	});
+	const socketPath = join(home, "ext-host.sock");
+	let peer;
+	const connected = Promise.withResolvers();
+	const server = net.createServer((socket) => { peer = socket; connected.resolve(); });
+	await new Promise((resolve) => server.listen(socketPath, resolve));
+	const prevHost = process.env.PI_AGENTS_HOST, prevPid = process.env.PI_AGENTS_HOST_PID;
+	process.env.PI_AGENTS_HOST = socketPath;
+	process.env.PI_AGENTS_HOST_PID = String(process.ppid);
+	try {
+		const { hostExtension } = await import(`../src/host/extension.ts?test=${Date.now()}`);
+		const handlers = new Map();
+		const pi = {
+			on: (event, fn) => handlers.set(event, fn),
+			registerCommand: () => {},
+			getSessionName: () => "test",
+			events: { emit: () => {} },
+		};
+		const host = hostExtension(pi, { treeIdle: () => true, rpcClients: () => 0 });
+		assert.ok(host);
+		handlers.get("session_start")({}, {
+			cwd: home,
+			isIdle: () => true,
+			hasPendingMessages: () => false,
+			sessionManager: { getSessionId: () => "s1", getSessionFile: () => undefined, getEntries: () => [] },
+		});
+		await connected.promise;
+		const called = [];
+		const offFirst = host.onChange(() => { called.push("first"); offFirst(); });
+		host.onChange(() => { called.push("second"); });
+		peer.write(frame(FRAME.control, { type: "attached", attached: !host.attached() }));
+		await until(() => called.length === 2, "both listeners called");
+		assert.deepEqual(called, ["first", "second"]);
+		handlers.get("session_shutdown")({}, {});
+	} finally {
+		hooks.deregister();
+		peer?.destroy();
+		if (prevHost === undefined) delete process.env.PI_AGENTS_HOST; else process.env.PI_AGENTS_HOST = prevHost;
+		if (prevPid === undefined) delete process.env.PI_AGENTS_HOST_PID; else process.env.PI_AGENTS_HOST_PID = prevPid;
+		server.close();
+	}
+});
