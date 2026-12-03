@@ -1047,6 +1047,8 @@ export class Agents {
 			if (event.type !== "message_end" || event.message.role !== "assistant") return;
 			if (agent.turn) addSpend(agent.turn.spent, event.message.usage);
 			addProgramSpend(this.self.id, event.message.usage);
+			const { provider, model, usage } = event.message;
+			(this.pi as { appendUsage?(record: object): void }).appendUsage?.({ kind: "subagent", provider, model, usage });
 		});
 		return session;
 	}
