@@ -1015,6 +1015,18 @@ export class Agents {
 			session.dispose();
 			throw new Error(modelFallbackMessage ?? "No model available.");
 		}
+		session.subscribe((event) => {
+			const pi = this.pi as { appendUsage?(record: object): void };
+			if (event.type === "entry_appended" && event.entry.type === "usage" && event.entry.kind === "subagent") {
+				const { kind, provider, model, usage } = event.entry;
+				pi.appendUsage?.({ kind, provider, model, usage });
+			}
+			if (event.type !== "message_end" || event.message.role !== "assistant") return;
+			if (agent.turn?.started) addSpend(agent.turn.spent, event.message.usage);
+			addProgramSpend(this.self.id, event.message.usage);
+			const { provider, model, usage } = event.message;
+			pi.appendUsage?.({ kind: "subagent", provider, model, usage });
+		});
 		const errors: ExtensionError[] = [];
 		let started = false;
 		const unsupported = async (): Promise<never> => { throw new Error("Session control is not supported in owned Agents."); };
@@ -1043,13 +1055,6 @@ export class Agents {
 			finally { session.dispose(); }
 			throw error;
 		}
-		session.subscribe((event) => {
-			if (event.type !== "message_end" || event.message.role !== "assistant") return;
-			if (agent.turn) addSpend(agent.turn.spent, event.message.usage);
-			addProgramSpend(this.self.id, event.message.usage);
-			const { provider, model, usage } = event.message;
-			(this.pi as { appendUsage?(record: object): void }).appendUsage?.({ kind: "subagent", provider, model, usage });
-		});
 		return session;
 	}
 }

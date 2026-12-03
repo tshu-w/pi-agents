@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -863,4 +863,43 @@ test("Programs.restore preserves code after stop", async () => {
 	const owner = globalThis[Symbol.for("pi-agents:runtime")].nodes.get(reopened.session.sessionManager.getSessionId());
 	assert.equal(owner.programs.view(owner.programs.target(id).record.id).code, code);
 	await reopened.close();
+});
+
+const [major, minor] = pi.VERSION.split(".").map(Number);
+const needsAppendUsage = major === 1 && minor < 8 && "needs pi.appendUsage (Pi 1.8.0)";
+const nestedCalls = [{ action: "spawn", name: "grandchild", message: "hi" }, { action: "wait", target: "grandchild", timeout: 10 }];
+/** The entries of each Session of the root's Agents. */
+const agentSessions = (root) => {
+	const dir = join(root.sessionManager.getSessionDir(), "subagents");
+	return readdirSync(dir).map((file) => readFileSync(join(dir, file), "utf8").trim().split("\n").map((line) => JSON.parse(line)));
+};
+const ownUsage = (entries) => entries.filter((entry) => entry.message?.role === "assistant").map((entry) => entry.message.usage);
+const recordedUsage = (entries) => entries.filter((entry) => entry.type === "usage" && entry.kind === "subagent").map((entry) => entry.usage);
+const sorted = (usages) => usages.map((usage) => JSON.stringify(usage)).sort();
+
+test("usage of every Agent in a tree, Program Agents included, is recorded once in each Session above it", { skip: needsAppendUsage }, async (t) => {
+	const root = await startRoot();
+	t.after(root.close);
+	await root.text({ action: "spawn", name: "child", message: `calls:${JSON.stringify(nestedCalls)}` }, "agent");
+	await root.text({ action: "wait", target: "child", timeout: 10 }, "agent");
+	await root.text({ action: "run", code: `return await agent().send(${JSON.stringify(`calls:${JSON.stringify(nestedCalls)}`)})` });
+	const sessions = agentSessions(root);
+	assert.equal(sessions.length, 4);
+	const children = sessions.filter((entries) => recordedUsage(entries).length > 0);
+	const grandchildren = sessions.filter((entries) => recordedUsage(entries).length === 0);
+	assert.equal(grandchildren.length, 2);
+	assert.deepEqual(sorted(children.flatMap(recordedUsage)), sorted(grandchildren.flatMap(ownUsage)));
+	assert.deepEqual(sorted(recordedUsage(root.sessionManager.getEntries())), sorted(sessions.flatMap(ownUsage)));
+});
+
+test("usage of a turn an Agent's extension runs while the Agent starts is recorded in its owner's Session", { skip: needsAppendUsage }, async (t) => {
+	const root = await startRoot(undefined, undefined, { extensions: [fileURLToPath(new URL("./fixtures/startup-turn-extension.mjs", import.meta.url))] });
+	t.after(root.close);
+	await root.text({ action: "spawn", name: "child", message: "hi" }, "agent");
+	await root.text({ action: "wait", target: "child", timeout: 10 }, "agent");
+	const sessions = agentSessions(root);
+	assert.equal(sessions.length, 2);
+	const recorded = sorted(recordedUsage(root.sessionManager.getEntries()));
+	assert.equal(recorded.length, 5);
+	assert.deepEqual(recorded, sorted(sessions.flatMap(ownUsage)));
 });
