@@ -1,6 +1,12 @@
 # Changelog
 
+## [0.7.1] - 2026-12-03
+
+- Publishes the changes of 0.7.0, which was not published.
+
 ## [0.7.0] - 2026-12-03
+
+Not published; its changes ship in 0.7.1.
 
 ### Added
 
