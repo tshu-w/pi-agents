@@ -501,11 +501,11 @@ export async function workbench({ pi: executable, paths, sessionDir }) {
     } else if (session.status !== 'idle') return say(`Quit ${named(session)} before removing it.`, 'warning');
     if (!stream) return;
     stream.send({ type: 'hide', id: session.id });
-    if (pane?.session.id === session.id) pane.close();
     const choices = selectable();
     const index = choices.findIndex(row => row.key === session.id);
     selectedKey = (choices[index + 1] ?? choices[index - 1])?.key;
     sessions = sessions.filter(other => other.id !== session.id);
+    if (pane?.session.id === session.id) pane.close();
     say(`Removed ${named(session)}; /resume brings it back.`);
   }
 
@@ -513,7 +513,9 @@ export async function workbench({ pi: executable, paths, sessionDir }) {
   async function preview(session) {
     if (!session?.sessionFile) return;
     const token = ++previewToken;
-    let messages;
+    // The finished turn the shown messages include: Pi writes a turn to the file before reporting it.
+    const finishedAt = () => sessions.find(other => other.id === session.id)?.finishedAt;
+    let messages, shownAt = finishedAt();
     try { messages = await branchMessages(pi, session.sessionFile); }
     catch (error) {
       if (token !== previewToken) return;
@@ -521,14 +523,13 @@ export async function workbench({ pi: executable, paths, sessionDir }) {
     }
     if (token !== previewToken || quitting || mode.kind !== 'list' || !sessions.some(other => other.id === session.id)) return;
     pane?.close();
+    selectedKey = session.id;
     const working = () => ['working', 'blocked'].includes(sessions.find(other => other.id === session.id)?.status ?? session.status);
     let busy = working();
     const show = () => conversation(modules, messages, { outputPad: settings.getOutputPad(), working: busy });
     let body = show();
     const border = themes.getEditorTheme().borderColor;
     let scroll = 0, page = 1, timer, reading, stale, closed, scrolled, hideBar;
-    const see = () => stream?.send({ type: 'see', id: session.id });
-    see();
     // Pi appends each finished message to the file, so the preview follows the Session as it works.
     const changed = () => {
       if (!timer) timer = setTimeout(refresh, PREVIEW_REFRESH_MS);
@@ -536,6 +537,7 @@ export async function workbench({ pi: executable, paths, sessionDir }) {
     };
     const refresh = async () => {
       reading = true;
+      const at = finishedAt();
       let latest;
       try { latest = await branchMessages(pi, session.sessionFile); }
       catch (error) { say(error.message, 'error'); }
@@ -544,8 +546,8 @@ export async function workbench({ pi: executable, paths, sessionDir }) {
       if (closed) return;
       if (latest) {
         messages = latest;
+        shownAt = at;
         body = show();
-        see();
         ui.requestRender();
       }
       if (stale) {
@@ -557,7 +559,17 @@ export async function workbench({ pi: executable, paths, sessionDir }) {
     const close = () => {
       closed = true;
       watcher.close();
-      see();
+      const current = sessions.find(other => other.id === session.id);
+      if (stream && current?.attention && current.finishedAt === shownAt) {
+        stream.send({ type: 'see', id: session.id });
+        const seen = { ...current, attention: undefined };
+        if (stateOf(seen) !== stateOf(current)) {
+          const choices = selectable();
+          const index = choices.findIndex(row => row.key === session.id);
+          selectedKey = (choices[index + 1] ?? choices[index - 1])?.key;
+        }
+        sessions = sessions.map(other => other === current ? seen : other);
+      }
       clearTimeout(timer);
       clearTimeout(hideBar);
       if (editor.getText() === pane?.mention) editor.setText('');

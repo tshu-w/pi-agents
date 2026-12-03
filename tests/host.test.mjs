@@ -162,6 +162,43 @@ test("the workbench opens a Session once when Enter is pressed again while it op
 	await until(async () => !(await listHosts(paths)).some((entry) => entry.pid === host.pid), "host exit");
 });
 
+test("closing a preview marks its Session seen, and the next Session takes its row", async (t) => {
+	const workbench = terminal(["agents"]);
+	const names = ["alpha", "beta", "gamma"];
+	t.after(async () => {
+		workbench.child.kill();
+		const hosts = (await listHosts(paths)).filter((entry) => names.includes(entry.session?.name));
+		for (const host of hosts) process.kill(host.pid, "SIGTERM");
+		await until(async () => !(await listHosts(paths)).some((entry) => hosts.some((host) => host.pid === entry.pid)), "host exit");
+	});
+	await until(() => workbench.text().includes("needs attention"), "connected");
+	const ids = {};
+	for (const name of names) {
+		const { code, stdout } = await run(["--name", name, "--mode", "json", name]);
+		assert.equal(code, 0);
+		ids[name] = JSON.parse(stdout.split("\n")[0]).id;
+	}
+	const mark = (name) => JSON.parse(readFileSync(paths.workbench, "utf8")).sessions[ids[name]];
+	const seen = (name) => (mark(name).seen ?? 0) >= mark(name).last.at;
+	await until(() => names.every((name) => mark(name)?.last && !seen(name)), "unread");
+	const [, , second, third] = await until(() => /Needs attention\n.* (alpha|beta|gamma) .*\n.* (?!\1)(alpha|beta|gamma) .*\n.* (?!\1|\2)(alpha|beta|gamma) /.exec(workbench.text()), "all need attention");
+	const pointer = () => workbench.text().split("\n").findIndex((line) => line.startsWith("❯ "));
+	for (let i = 0; i < 30 && !new RegExp(`❯ \\S+ ${second}`).test(workbench.text()); i++) {
+		workbench.child.write("\x1b[B");
+		await delay(50);
+	}
+	const row = pointer();
+	workbench.child.write(" ");
+	await until(() => workbench.text().includes(`@${second}`), "preview");
+	await delay(500);
+	assert.equal(seen(second), false);
+	workbench.child.write(" ");
+	await until(() => seen(second), "seen by the daemon");
+	await until(() => new RegExp(`❯ \\S+ ${third}`).test(workbench.text()) && pointer() === row, "the third Session on the row");
+	workbench.child.write("\x1a");
+	assert.equal((await workbench.exited).exitCode, 0);
+});
+
 test("a message given to a running Session reaches Pi only once the terminal is attached", async () => {
 	const opener = terminal([]);
 	const host = await until(async () => (await listHosts(paths)).find((entry) => entry.session), "host");
