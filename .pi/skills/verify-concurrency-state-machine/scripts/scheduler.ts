@@ -6,7 +6,7 @@ import { checkModel, type CheckResult, type Model, type MutantResult, type Trans
 
 type AgentId = "A" | "B" | "C";
 type TurnPhase = "idle" | "queued" | "queued_rejected" | "got_slot" | "loading" | "active";
-type WaitPhase = "none" | "waiting" | "resuming_queued" | "resuming_rejected" | "resuming_got_slot" | "returned";
+type WaitPhase = "none" | "waiting" | "resuming_waiting" | "resuming_queued" | "resuming_rejected" | "resuming_got_slot" | "returned";
 
 interface Suspended {
 	count: number;
@@ -227,10 +227,12 @@ function buildSchedulerModel(opts: {
 						n.aWaits[wi] = "returned";
 					} else {
 						st.count -= 1;
-						if (st.count > 0 || st.resuming) {
+						if (st.count > 0) {
 							n.aWaits[wi] = "returned";
+						} else if (st.resuming) {
+							n.aWaits[wi] = n.aborted.A ? "returned" : "resuming_waiting";
 						} else if (n.aborted.A) {
-							delete n.suspended.A;
+							if (!n.aWaits.some((w, idx) => idx !== wi && w === "resuming_waiting")) delete n.suspended.A;
 							n.aWaits[wi] = "returned";
 						} else {
 							st.resuming = true;
@@ -242,19 +244,19 @@ function buildSchedulerModel(opts: {
 					out.push({ action: `A:wait[${wi}].resume`, next: n });
 				}
 
-				// 6b. Microtask catch continuation after resume's acquireQueued rejects (src/agents/scheduler.ts:85-92)
+				// 6b. Microtask catch continuation after resume's acquireQueued rejects (src/agents/scheduler.ts:104-120)
 				if (s.aWaits[wi] === "resuming_rejected") {
 					const n = clone(s);
 					const st = n.suspended.A;
 					if (st) {
 						st.resuming = false;
-						if (n.aborted.A) delete n.suspended.A;
+						if (n.aborted.A && st.count === 0 && !n.aWaits.some((w, idx) => idx !== wi && w === "resuming_waiting")) delete n.suspended.A;
 					}
 					n.aWaits[wi] = "returned";
 					out.push({ action: `A:wait[${wi}].resumeRejected`, next: n });
 				}
 
-				// 6c. Microtask try continuation after resume's acquireQueued resolves (src/agents/scheduler.ts:94-106)
+				// 6c. Microtask try continuation after resume's acquireQueued resolves (src/agents/scheduler.ts:121-140)
 				if (s.aWaits[wi] === "resuming_got_slot") {
 					const n = clone(s);
 					const st = n.suspended.A;
@@ -270,6 +272,24 @@ function buildSchedulerModel(opts: {
 					}
 					n.aWaits[wi] = "returned";
 					out.push({ action: `A:wait[${wi}].resumeResolved`, next: n });
+				}
+
+				// 6d. Microtask continuation after awaiting state.resuming settles (src/agents/scheduler.ts:86-99)
+				if (s.aWaits[wi] === "resuming_waiting" && (!s.suspended.A || !s.suspended.A.resuming)) {
+					const n = clone(s);
+					const st = n.suspended.A;
+					if (!st || st.count > 0) {
+						n.aWaits[wi] = "returned";
+					} else if (n.aborted.A) {
+						if (!n.aWaits.some((w, idx) => idx !== wi && w === "resuming_waiting")) delete n.suspended.A;
+						n.aWaits[wi] = "returned";
+					} else {
+						st.resuming = true;
+						n.aWaits[wi] = "resuming_queued";
+						n.resumeWaiters.push({ id: "A", waitIdx: wi });
+						drain(n, opts.bugSkipCap);
+					}
+					out.push({ action: `A:wait[${wi}].resumeRetry`, next: n });
 				}
 			}
 

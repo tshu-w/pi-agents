@@ -783,3 +783,84 @@ test("owned Agents reach their owner's MCP tools as the owner does, over the own
 	await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
 	session.dispose();
 });
+
+test("a foreground run with an already-aborted signal aborts without running the script", async () => {
+	const root = await startRoot();
+	const tool = root.session.getToolDefinition("program");
+	const ac = new AbortController();
+	ac.abort(new Error("already aborted"));
+	const result = await tool.execute("pre-aborted", { action: "run", code: "store('ran', true); return 'ok'" }, ac.signal, undefined, root.session.extensionRunner.createToolContext("pre-aborted", ac.signal));
+	assert.equal(result.isError, true);
+	assert.match(textOf(result.content), /aborted/i);
+	assert.match(await root.text({ action: "run", code: "return load('ran') ?? null" }), /null$/);
+	await root.close();
+});
+
+test("an aborted foreground run whose cleanup crosses the background threshold does not move to the background", async () => {
+	const root = await startRoot(undefined, undefined, {}, {}, [], "interactive");
+	const owner = globalThis[Symbol.for("pi-agents:runtime")].nodes.get(root.session.sessionManager.getSessionId());
+	const tool = root.session.getToolDefinition("program");
+	const ac = new AbortController();
+	const running = tool.execute("fg-abort", { action: "run", code: "await agent({ name: 'slow' }).send('stuck')" }, ac.signal, undefined, root.session.extensionRunner.createToolContext("fg-abort", ac.signal));
+	await until(() => root.state.busy === 1, "agent stuck");
+	ac.abort(new Error("cancelled"));
+	await new Promise((resolve) => setTimeout(resolve, 700));
+	root.state.hold.open();
+	const result = await running;
+	assert.equal(result.isError, true);
+	assert.doesNotMatch(textOf(result.content), /moved to the background/);
+	assert.deepEqual(owner.programs.list(), []);
+	assert.deepEqual(notificationsOf(root.session), []);
+	await root.close();
+});
+
+test("stop called while a completed background Program is cleaning up reports already ended and delivers the result", async () => {
+	const hookExtension = fileURLToPath(new URL("./fixtures/hook-extension.mjs", import.meta.url));
+	const root = await startRoot(undefined, undefined, {}, {}, [hookExtension]);
+	const { hooks } = await import(hookExtension);
+	hooks.calls.length = 0;
+	Object.assign(hooks, { holdMs: 400, ignoreAbort: true });
+	try {
+		const owner = globalThis[Symbol.for("pi-agents:runtime")].nodes.get(root.session.sessionManager.getSessionId());
+		const id = idOf(await root.text({ action: "run", background: true, code: "tools.read({ path: 'note.txt' }); return 'finished'" }));
+		const record = owner.programs.target(id).record;
+		await until(() => hooks.calls[0]?.aborted === true, "completed and cleaning up");
+		assert.equal(record.state, "running");
+		const stopped = await root.call({ action: "stop", target: id });
+		assert.equal(stopped.details.stopped, false);
+		assert.match(textOf(stopped.content), /has already ended\.$/);
+		assert.equal(record.state, "completed");
+		const notice = await notification(root.session, new RegExp(`^<program-result id="${id}" status="completed">`));
+		assert.match(textOf(notice.content), /finished/);
+	} finally {
+		Object.assign(hooks, { holdMs: 0, ignoreAbort: false });
+		await root.close();
+	}
+});
+
+test("/program command and its agent() are aborted and awaited during session_shutdown", async () => {
+	const root = await startRoot();
+	const rootId = root.session.sessionManager.getSessionId();
+	const runtime = globalThis[Symbol.for("pi-agents:runtime")];
+	const treeNodes = () => [...runtime.nodes.values()].filter((node) => node.rootId === rootId);
+	writeFileSync(join(root.cwd, "hang.js"), "await agent({ name: 'child' }).send('hold')");
+	const running = root.session.prompt("/program hang.js");
+	await until(() => root.state.busy === 1, "command agent running");
+	assert.ok(treeNodes().length >= 2);
+	await root.close();
+	await running;
+	assert.equal(treeNodes().length, 0);
+});
+
+test("Programs.restore preserves code after stop", async () => {
+	const root = await startRoot();
+	const code = "while (true) await tools.read({ path: 'note.txt' })";
+	const id = idOf(await root.text({ action: "run", background: true, code }));
+	assert.match(await root.text({ action: "stop", target: id }), /stopped\.$/);
+	const file = root.sessionManager.getSessionFile();
+	await root.close();
+	const reopened = await startRoot(root.cwd, file);
+	const owner = globalThis[Symbol.for("pi-agents:runtime")].nodes.get(reopened.session.sessionManager.getSessionId());
+	assert.equal(owner.programs.view(owner.programs.target(id).record.id).code, code);
+	await reopened.close();
+});

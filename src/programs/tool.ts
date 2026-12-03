@@ -6,7 +6,7 @@ import { readFile } from "node:fs/promises";
 import * as path from "node:path";
 import { Type } from "typebox";
 import { steerQueued, SUBMIT_RESULT_TOOL_NAME, type Limits } from "../agents/agents.ts";
-import { settlesBy, waitText } from "../agents/wait.ts";
+import { deferred, settlesBy, waitText } from "../agents/wait.ts";
 import { nodes, trackTreeWork, treeChanged, type AgentNode } from "../agents/registry.ts";
 import { rejectFields } from "../params.ts";
 import { agentSession, lane } from "../roots/rpc-patches.ts";
@@ -87,8 +87,9 @@ export function registerProgramTools(
 		piCodemode: PiCodemode;
 		requireNode: (current: ExtensionContext) => AgentNode;
 	},
-): void {
+): { shutdown(): Promise<void> } {
 	const renderers = programRenderers(piCodemode);
+	const commands = new Set<{ abort(): void; done: Promise<void>; abandoned(): boolean }>();
 
 	const runProgram = async (
 		id: string,
@@ -188,7 +189,8 @@ export function registerProgramTools(
 					const startedAt = Date.now();
 					const controller = new AbortController();
 					const stopRun = () => controller.abort(signal?.reason);
-					signal?.addEventListener("abort", stopRun, { once: true });
+					if (signal?.aborted) stopRun();
+					else signal?.addEventListener("abort", stopRun, { once: true });
 					let moved = false;
 					let update = onUpdate;
 					let partial: Parameters<NonNullable<typeof onUpdate>>[0] | undefined;
@@ -207,12 +209,13 @@ export function registerProgramTools(
 						const timer = new AbortController();
 						let ran;
 						try {
-							ran = await (printing ? running : Promise.race([running, delay(BACKGROUND_AFTER_MS, undefined, { signal: timer.signal })]));
+							ran = await (printing || controller.signal.aborted ? running : Promise.race([running, delay(BACKGROUND_AFTER_MS, undefined, { signal: timer.signal })]));
 						} finally {
 							timer.abort();
 							signal?.removeEventListener("abort", stopRun);
 						}
 						if (ran) return ran.result;
+						if (signal?.aborted || controller.signal.aborted) return (await running).result;
 						moved = true;
 						const node = nodes.get(id);
 						if (node) {
@@ -285,32 +288,50 @@ export function registerProgramTools(
 			if (!current.hasUI) throw new Error("Usage: /program <path> [args]");
 			return current.ui.notify("Usage: /program <path> [args]", "error");
 		}
-		const code = await readFile(path.resolve(current.cwd, file), "utf8");
-		const toolCallId = `program-command-${randomUUID()}`;
-		const call: ProgramCall = { path: file, ...(args ? { args } : {}), code };
 		const controller = new AbortController();
 		// Pi's Esc cancels running `!` commands while no reply is streaming; it stops the Program likewise.
 		const stop = { abort: () => controller.abort(new Error("Program stopped")) };
 		session._bashAbortControllers.add(stop);
+		let closing = false;
+		let abandoned = false;
+		const done = deferred();
+		const command = {
+			abort: () => {
+				closing = true;
+				controller.abort(new Error("the caller went offline"));
+			},
+			done: done.promise,
+			abandoned: () => abandoned,
+		};
+		commands.add(command);
 		const release = trackTreeWork(self.rootId);
+		const toolCallId = `program-command-${randomUUID()}`;
 		const widget = `${PROGRAM_MESSAGE}:${toolCallId}`;
 		const shown = current.mode === "tui";
 		let partial: { content: unknown[]; details?: unknown; isError?: boolean } = { content: [] };
 		let ended = false;
 		let tui: { requestRender(): void } | undefined;
-		if (shown) {
-			current.ui.setWidget(widget, (ui, theme) => {
-				tui = ui;
-				const outputPad = pi.getSettings().outputPad === 0 ? 0 : 1;
-				const state = {};
-				return { render: (width: number) => renderRun(call, partial, !ended, partial.isError === true, current.ui.getToolsExpanded(), outputPad, theme, state).render(width), invalidate() {} };
-			});
-		}
+		let call: ProgramCall;
 		let run: Awaited<ReturnType<typeof runProgram>>;
 		try {
+			const code = await readFile(path.resolve(current.cwd, file), "utf8");
+			if (closing || controller.signal.aborted) return;
+			call = { path: file, ...(args ? { args } : {}), code };
+			if (shown) {
+				current.ui.setWidget(widget, (ui, theme) => {
+					tui = ui;
+					const outputPad = pi.getSettings().outputPad === 0 ? 0 : 1;
+					const state = {};
+					return { render: (width: number) => renderRun(call, partial, !ended, partial.isError === true, current.ui.getToolsExpanded(), outputPad, theme, state).render(width), invalidate() {} };
+				});
+			}
 			// Hooks see the run as a `run` call, so MCP waits for the servers the script names.
 			const blocked = await runDetached<{ block?: boolean; reason?: string } | undefined>(session, controller.signal, stop.abort, () => session._beforeToolCall({ toolCall: { name: PROGRAM_TOOL_NAME, id: toolCallId }, args: { action: "run", code } }));
 			if (blocked?.block) throw new Error(blocked.reason || "Tool execution was blocked");
+			if (closing || controller.signal.aborted) {
+				if (shown) current.ui.setWidget(widget, undefined);
+				return;
+			}
 			const ctx = session._extensionRunner.createToolContext(toolCallId, controller.signal);
 			run = await runProgram(randomUUID(), self, toolCallId, code, controller.signal, ctx, {
 				detached: () => true,
@@ -321,12 +342,19 @@ export function registerProgramTools(
 					tui?.requestRender();
 				},
 			});
+			if (run.abandoned) abandoned = true;
 		} catch (error) {
 			if (shown) current.ui.setWidget(widget, undefined);
 			throw error;
 		} finally {
 			session._bashAbortControllers.delete(stop);
+			commands.delete(command);
+			done.resolve();
 			release();
+		}
+		if (closing) {
+			if (shown) current.ui.setWidget(widget, undefined);
+			return;
 		}
 		const { result } = run;
 		const { calls, fullOutputPath } = (result.details ?? {}) as { calls?: unknown[]; fullOutputPath?: string };
@@ -377,6 +405,22 @@ export function registerProgramTools(
 		const content = (message.content as unknown[]).slice(1);
 		return renderRun(details.call, { content, details: { calls: details.calls, fullOutputPath: details.fullOutputPath } }, false, details.isError, expanded, outputPad, theme);
 	});
+
+	return {
+		async shutdown(): Promise<void> {
+			const running = [...commands];
+			if (running.length === 0) return;
+			const deadline = Date.now() + CLEANUP_TIMEOUT_MS;
+			const results = await Promise.allSettled(running.map(async (command) => {
+				command.abort();
+				if (!await settlesBy(command.done, deadline) || command.abandoned()) {
+					throw new Error("A /program command did not stop within the timeout and may still be running.");
+				}
+			}));
+			const errors = results.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
+			if (errors.length > 0) throw new Error(errors.map((error) => error instanceof Error ? error.message : String(error)).join("\n"));
+		},
+	};
 }
 
 /** Writes all of `text` to stdout, which print mode sends to stderr and Pi makes non-blocking. */

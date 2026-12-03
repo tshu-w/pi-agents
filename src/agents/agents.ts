@@ -340,6 +340,7 @@ export class Agents {
 				for (const message of queue!) if (!user(message)) session.steer(message);
 			}
 			this.end(agent, ending, "aborted", "");
+			if (turn && !turn.started && turn.inputs.length === 0) turn.abort.abort();
 			this.changed();
 		}
 		const inputs = [
@@ -370,6 +371,7 @@ export class Agents {
 	}
 
 	spawn(request: SpawnRequest): { record: AgentRecord; queued: boolean } {
+		if (this.closing) throw new Error("The caller is offline.");
 		const permit = this.reserve();
 		let agent: Owned;
 		try {
@@ -385,6 +387,7 @@ export class Agents {
 	}
 
 	create(request: Omit<SpawnRequest, "message">, id?: string): Owned {
+		if (this.closing) throw new Error("The caller is offline.");
 		const name = request.name.trim();
 		const existing = [...this.agents.values()].find((agent) => agent.record.name === name);
 		if (existing) throw new Error(`Name "${name}" is already used by ${shortId(existing.record.id, this.ids())}.`);

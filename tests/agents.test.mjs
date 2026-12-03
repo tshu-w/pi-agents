@@ -6,7 +6,9 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
+import { TreeScheduler } from "../src/agents/scheduler.ts";
 import { deferred, hold, waitFor } from "../src/agents/wait.ts";
+import { readMailbox } from "../src/roots/mailbox.ts";
 
 const agentDir = mkdtempSync(join(tmpdir(), "pi-agents-home-"));
 process.env.PI_CODING_AGENT_DIR = agentDir;
@@ -733,4 +735,122 @@ test("an Agent message queued in a busy root is listed until taken in and surviv
 	assert.equal(session.messages.at(-2).content, message);
 	await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
 	session.dispose();
+});
+
+test("TreeScheduler.resume waits for an in-flight resume and preserves newer or nested suspended state on abort", async () => {
+	const s = new TreeScheduler();
+
+	// Parallel whileSuspended: second resume must wait for the slot instead of returning early.
+	await s.acquireQueued("r1", "a", 1);
+	assert.equal(s.suspend("r1", "a"), true);
+	await s.acquireQueued("r1", "b", 1);
+	const first = s.resume("r1", "a", 1);
+	assert.equal(s.suspend("r1", "a"), true);
+	let secondDone = false;
+	const second = s.resume("r1", "a", 1).then(() => { secondDone = true; });
+	await new Promise((resolve) => setTimeout(resolve, 20));
+	assert.equal(secondDone, false);
+	s.release("r1", "b");
+	await Promise.all([first, second]);
+	assert.equal(secondDone, true);
+	assert.equal(s.hasCapacity("r1", 1), false);
+	s.release("r1", "a");
+
+	// Catch with suspended.get(id) !== state must not delete a newer suspended state.
+	await s.acquireQueued("r2", "a", 1);
+	assert.equal(s.suspend("r2", "a"), true);
+	await s.acquireQueued("r2", "b", 1);
+	const stale = s.resume("r2", "a", 1);
+	s.release("r2", "a");
+	s.release("r2", "b");
+	await s.acquireQueued("r2", "a", 1);
+	assert.equal(s.suspend("r2", "a"), true);
+	await stale;
+	await s.acquireQueued("r2", "b", 1);
+	let resumed = false;
+	const newer = s.resume("r2", "a", 1).then(() => { resumed = true; });
+	await new Promise((resolve) => setTimeout(resolve, 20));
+	assert.equal(resumed, false);
+	s.release("r2", "b");
+	await newer;
+	assert.equal(resumed, true);
+	s.release("r2", "a");
+
+	// Catch with signal.aborted and state.count > 0 must not delete an active nested suspend.
+	await s.acquireQueued("r3", "a", 1);
+	assert.equal(s.suspend("r3", "a"), true);
+	await s.acquireQueued("r3", "b", 1);
+	const ac = new AbortController();
+	const aborted = s.resume("r3", "a", 1, ac.signal);
+	assert.equal(s.suspend("r3", "a"), true);
+	ac.abort();
+	await aborted;
+	assert.equal(s.hasCapacity("r3", 1), false);
+	let nestedDone = false;
+	const nested = s.resume("r3", "a", 1).then(() => { nestedDone = true; });
+	await new Promise((resolve) => setTimeout(resolve, 20));
+	assert.equal(nestedDone, false);
+	s.release("r3", "b");
+	await nested;
+	assert.equal(nestedDone, true);
+	s.release("r3", "a");
+
+	// Independent abort of a second waiter awaiting state.resuming returns immediately without waiting for the first.
+	await s.acquireQueued("r4", "a", 1);
+	assert.equal(s.suspend("r4", "a"), true);
+	await s.acquireQueued("r4", "b", 1);
+	const primary = s.resume("r4", "a", 1);
+	assert.equal(s.suspend("r4", "a"), true);
+	const ac2 = new AbortController();
+	let waiterDone = false;
+	const waiter = s.resume("r4", "a", 1, ac2.signal).then(() => { waiterDone = true; });
+	ac2.abort();
+	await waiter;
+	assert.equal(waiterDone, true);
+	assert.equal(s.hasCapacity("r4", 1), false);
+	s.release("r4", "b");
+	await primary;
+	assert.equal(s.hasCapacity("r4", 1), false);
+	s.release("r4", "a");
+});
+
+test("spawn and create reject during shutdown without leaking permits, locks, or outbox entries", async () => {
+	const root = await startRoot({ maxConcurrent: 2, maxOutstanding: 2 });
+	const rootId = root.session.sessionManager.getSessionId();
+	const owner = globalThis[Symbol.for("pi-agents:runtime")].nodes.get(rootId);
+	const { scheduler } = globalThis[Symbol.for("pi-agents:runtime")];
+	root.state.hold = gate();
+	root.state.stuck = true;
+	await root.call({ action: "spawn", name: "a", message: "hold" });
+	await root.waitBusy(1);
+	const closing = root.close();
+	await new Promise((resolve) => setTimeout(resolve, 20));
+	assert.throws(() => owner.agents.spawn({ name: "late-spawn", message: "nope" }), /offline/i);
+	assert.throws(() => owner.agents.create({ name: "late-create" }), /offline/i);
+	assert.equal(scheduler.outstanding(rootId), 1);
+	assert.equal(readMailbox(rootId).outbox.some((entry) => entry.name === "late-spawn"), false);
+	root.state.stuck = false;
+	root.state.hold.open();
+	await closing;
+	assert.equal(scheduler.outstanding(rootId), 0);
+});
+
+test("userQueue withdraw aborts an unstarted turn whose only input was the user's", async () => {
+	const root = await startRoot({ maxConcurrent: 1, maxOutstanding: 4 });
+	const rootId = root.session.sessionManager.getSessionId();
+	const owner = globalThis[Symbol.for("pi-agents:runtime")].nodes.get(rootId);
+	const bId = owner.agents.ownedTarget(idOf(await root.call({ action: "spawn", name: "b", message: "init" }))).record.id;
+	await root.call({ action: "wait", target: "b", timeout: 10 });
+	root.state.hold = gate();
+	await root.call({ action: "spawn", name: "a", message: "hold" });
+	await root.waitBusy(1);
+	const busyBefore = root.state.busy;
+	owner.agents.prompt(bId, "withdrawn", "followUp");
+	assert.deepEqual(owner.agents.userQueue(bId, true), [{ text: "withdrawn", delivery: "followUp" }]);
+	root.state.hold.open();
+	await root.call({ action: "wait", target: "a", timeout: 10 });
+	await new Promise((resolve) => setTimeout(resolve, 50));
+	assert.equal(root.state.busy, busyBefore);
+	assert.equal(owner.agents.counts(bId).state, "idle");
+	await root.close();
 });

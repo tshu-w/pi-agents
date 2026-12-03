@@ -39,6 +39,7 @@ interface Running {
 	release?: () => void;
 	abandoned?: boolean;
 	silent?: boolean;
+	aborted?: boolean;
 }
 
 export interface ProgramWaitOutcome {
@@ -74,7 +75,7 @@ export class Programs {
 
 	restore(ctx: ExtensionContext): void {
 		const codes = new Map<string, string>();
-		const callIds = new Map<string, string>();
+		const programCodes = new Map<string, string>();
 		for (const entry of ctx.sessionManager.getEntries()) {
 			if (entry.type === "message" && entry.message.role === "assistant") {
 				for (const part of entry.message.content) {
@@ -83,15 +84,15 @@ export class Programs {
 				}
 			} else if (entry.type === "message" && entry.message.role === "toolResult" && entry.message.toolName === PROGRAM_TOOL_NAME) {
 				const id = (entry.message.details as { id?: unknown } | undefined)?.id;
-				if (typeof id === "string") callIds.set(id, entry.message.toolCallId);
+				const code = codes.get(entry.message.toolCallId);
+				if (typeof id === "string" && code !== undefined) programCodes.set(id, code);
 			}
 			if (entry.type !== "custom" || entry.customType !== PROGRAM_ENTRY) continue;
 			const record = entry.data as ProgramRecord;
 			this.programs.set(record.id, { record });
 		}
 		for (const program of this.programs.values()) {
-			const callId = callIds.get(program.record.id);
-			program.code = callId === undefined ? undefined : codes.get(callId);
+			program.code = programCodes.get(program.record.id);
 		}
 		for (const program of this.programs.values()) {
 			const { record } = program;
@@ -196,7 +197,7 @@ export class Programs {
 			program.release?.();
 		}
 		if (program.abandoned) throw new Error(`Program ${this.label(program.record)} did not stop within the timeout and may still be running.`);
-		return true;
+		return Boolean(program.aborted);
 	}
 
 	select(ids: string[] | undefined): Running[] {
@@ -234,8 +235,10 @@ export class Programs {
 		record.state = outcome;
 		record.content = content;
 		record.isError = isError;
-		if (this.closing && !program.silent) {
-			if (outcome === "stopped" && aborted) record.offline = true;
+		program.aborted = outcome === "stopped" && aborted;
+		const silenced = Boolean(program.silent && program.aborted);
+		if (this.closing && !silenced) {
+			if (program.aborted) record.offline = true;
 			else record.undelivered = true;
 		}
 		program.result = { content, details: program.result?.details, isError };
@@ -244,7 +247,7 @@ export class Programs {
 		if (files && (files.read.length > 0 || files.written.length > 0 || files.edited.length > 0)) record.files = files;
 		program.controller = undefined;
 		this.persist(record);
-		if (!program.silent) this.notify(record, fullOutputPath);
+		if (!silenced) this.notify(record, fullOutputPath);
 		const previous = this.change;
 		this.change = deferred();
 		previous.resolve();

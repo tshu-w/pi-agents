@@ -217,7 +217,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		const stopping = programs;
 		programs = undefined;
 		try {
-			const results = await Promise.allSettled([stopping?.shutdown(), closing.agents.shutdown()]);
+			const results = await Promise.allSettled([stopping?.shutdown(), programTools.shutdown(), closing.agents.shutdown()]);
 			const errors = results.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
 			if (errors.length > 0) throw new Error(errors.map((error) => error instanceof Error ? error.message : String(error)).join("\n"));
 		} finally {
@@ -226,7 +226,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	});
 
 	registerAgentTool(pi, { limits: settings, roots, requireNode });
-	registerProgramTools(pi, { agentDir, settings, piCodemode, requireNode });
+	const programTools = registerProgramTools(pi, { agentDir, settings, piCodemode, requireNode });
 	pi.registerMessageRenderer(MESSAGE_TYPE, renderAgentMessage);
 
 	pi.registerCommand("tasks", {

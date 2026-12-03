@@ -1,6 +1,7 @@
 interface SuspendedOwner {
 	count: number;
-	resuming: boolean;
+	resuming?: Promise<void>;
+	waiters: number;
 }
 
 interface CapacityWaiter {
@@ -67,7 +68,7 @@ export class TreeScheduler {
 		const running = this.runningByRoot.get(rootId);
 		if (!running?.delete(id)) return false;
 		if (running.size === 0) this.runningByRoot.delete(rootId);
-		suspended.set(id, { count: 1, resuming: false });
+		suspended.set(id, { count: 1, waiters: 0 });
 		this.suspendedByRoot.set(rootId, suspended);
 		this.drain(rootId, this.maximum(rootId));
 		return true;
@@ -78,37 +79,76 @@ export class TreeScheduler {
 		const state = suspended?.get(id);
 		if (!state) return;
 		state.count -= 1;
-		if (state.count > 0 || state.resuming) return;
-		if (signal?.aborted) {
-			suspended!.delete(id);
-			if (suspended!.size === 0) this.suspendedByRoot.delete(rootId);
-			return;
-		}
-		state.resuming = true;
-		try {
-			await this.acquireQueued(rootId, id, maximum, signal, true);
-		} catch (error) {
-			state.resuming = false;
-			if (signal?.aborted || suspended?.get(id) !== state) {
-				suspended?.delete(id);
-				if (suspended?.size === 0) this.suspendedByRoot.delete(rootId);
+		while (true) {
+			if (suspended.get(id) !== state || state.count > 0) return;
+			if (state.resuming) {
+				if (signal?.aborted) return;
+				state.waiters += 1;
+				try {
+					await new Promise<void>((resolve) => {
+						const done = () => {
+							signal?.removeEventListener("abort", done);
+							resolve();
+						};
+						signal?.addEventListener("abort", done, { once: true });
+						void state.resuming!.then(done);
+					});
+				} finally {
+					state.waiters -= 1;
+				}
+				continue;
+			}
+			if (signal?.aborted) {
+				if (state.waiters === 0) {
+					suspended.delete(id);
+					if (suspended.size === 0) this.suspendedByRoot.delete(rootId);
+					this.cleanupRoot(rootId);
+				}
 				return;
 			}
-			throw error;
-		}
-		if (suspended?.get(id) !== state) {
+			let finish!: () => void;
+			const resuming = new Promise<void>((resolve) => { finish = resolve; });
+			state.resuming = resuming;
+			try {
+				await this.acquireQueued(rootId, id, maximum, signal, true);
+			} catch (error) {
+				if (state.resuming === resuming) state.resuming = undefined;
+				if (suspended.get(id) !== state) {
+					finish();
+					return;
+				}
+				if (signal?.aborted) {
+					if (state.count === 0 && state.waiters === 0) {
+						suspended.delete(id);
+						if (suspended.size === 0) this.suspendedByRoot.delete(rootId);
+						this.cleanupRoot(rootId);
+					}
+					finish();
+					return;
+				}
+				finish();
+				throw error;
+			}
+			if (suspended.get(id) !== state) {
+				if (state.resuming === resuming) state.resuming = undefined;
+				finish();
+				this.dropRunning(rootId, id);
+				this.drain(rootId, maximum);
+				return;
+			}
+			if (state.count === 0) {
+				suspended.delete(id);
+				if (suspended.size === 0) this.suspendedByRoot.delete(rootId);
+				if (state.resuming === resuming) state.resuming = undefined;
+				finish();
+				return;
+			}
 			this.dropRunning(rootId, id);
+			if (state.resuming === resuming) state.resuming = undefined;
+			finish();
 			this.drain(rootId, maximum);
 			return;
 		}
-		if (state.count === 0) {
-			suspended.delete(id);
-			if (suspended.size === 0) this.suspendedByRoot.delete(rootId);
-			return;
-		}
-		this.dropRunning(rootId, id);
-		state.resuming = false;
-		this.drain(rootId, maximum);
 	}
 
 	reserveOutstanding(rootId: string, maximum: number): symbol | undefined {

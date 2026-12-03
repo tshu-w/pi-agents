@@ -270,12 +270,13 @@ type ProgramState = "running" | ProgramOutcome;
 
 interface ProgramDeliveryState {
 	// Target 1: split into executeProgram result -> cleanup -> Programs.end()
-	scriptResult: "none" | "completed" | "timeout" | "aborted_by_shutdown";
+	scriptResult: "none" | "completed" | "timeout" | "aborted_by_stop" | "aborted_by_shutdown";
 	recordState: ProgramState;
 	recordBody: "" | "real" | "timeout" | "abort";
 	recordOffline: boolean;
 	recordUndelivered: boolean;
 	silent: boolean;
+	stopRequested: boolean;
 	persistedState: ProgramState;
 	persistedBody: "" | "real" | "timeout" | "abort";
 	persistedOffline: boolean;
@@ -325,6 +326,7 @@ function buildProgramDeliveryModel(opts: {
 				recordOffline: false,
 				recordUndelivered: false,
 				silent: false,
+				stopRequested: false,
 				persistedState: "running",
 				persistedBody: "",
 				persistedOffline: false,
@@ -358,13 +360,17 @@ function buildProgramDeliveryModel(opts: {
 
 			// 2. P1 executeProgram() finishes (enters runProgram finally cleanup; record.state is still "running")
 			if (s.recordState === "running" && s.scriptResult === "none") {
-				if (!s.shutdownStarted) {
+				if (!s.shutdownStarted && !s.stopRequested) {
 					for (const res of ["completed", "timeout"] as const) {
 						const n = cloneP(s);
 						n.scriptResult = res;
 						n.endedBeforeShutdown = res;
 						out.push({ action: `P1:executeProgram(${res}) -> await cleanup`, next: n });
 					}
+				} else if (s.stopRequested && !s.shutdownStarted) {
+					const n = cloneP(s);
+					n.scriptResult = "aborted_by_stop";
+					out.push({ action: "P1:executeProgram(aborted_by_stop) -> await cleanup", next: n });
 				} else {
 					const n = cloneP(s);
 					n.scriptResult = "aborted_by_shutdown";
@@ -372,10 +378,18 @@ function buildProgramDeliveryModel(opts: {
 				}
 			}
 
+			// 2b. Explicit program(action='stop', target=P1) while P1 is still running (including during cleanup)
+			if (!s.closing && !s.stopRequested && s.recordState === "running") {
+				const n = cloneP(s);
+				n.stopRequested = true;
+				n.silent = true;
+				out.push({ action: "owner:programs.stop(P1)", next: n });
+			}
+
 			// 3. P1 cleanup finishes -> Programs.end() + Programs.notify()
 			if (s.recordState === "running" && s.scriptResult !== "none") {
 				const n = cloneP(s);
-				const aborted = n.scriptResult === "aborted_by_shutdown";
+				const aborted = n.scriptResult === "aborted_by_shutdown" || n.scriptResult === "aborted_by_stop";
 				if (n.scriptResult === "completed") {
 					n.recordState = "completed";
 					n.recordBody = "real";
@@ -386,20 +400,21 @@ function buildProgramDeliveryModel(opts: {
 					n.recordState = "stopped";
 					n.recordBody = "abort";
 				}
-				// src/programs/programs.ts:237-240:
-				// if (this.closing) { if (outcome === "stopped" && aborted) record.offline = true; else record.undelivered = true; }
-				if (n.closing) {
+				const programAborted = n.recordState === "stopped" && aborted;
+				const silenced = Boolean(n.silent && programAborted);
+				// src/programs/programs.ts:223-227:
+				if (n.closing && !silenced) {
 					if (opts.bugClosingMarksTimeoutOffline) {
 						n.recordOffline = true;
-					} else if (n.recordState === "stopped" && aborted) {
+					} else if (programAborted) {
 						n.recordOffline = true;
 					} else {
 						n.recordUndelivered = true;
 					}
 				}
 				persistProgram(n);
-				// src/programs/programs.ts:241: if (!program.silent) this.notify(record);
-				if (!n.silent && !n.closing) {
+				// src/programs/programs.ts:235: if (!silenced) this.notify(record);
+				if (!silenced && !n.closing) {
 					if ((n.waitPhase === "waiting" || n.waitPhase === "woken") && n.waitHoldsP1) {
 						n.heldNotice = { status: n.recordState, body: n.recordBody, delivered: false };
 						if (opts.bugReuseOfflineForHeld) n.recordOffline = true;
@@ -454,7 +469,6 @@ function buildProgramDeliveryModel(opts: {
 				const n = cloneP(s);
 				n.shutdownStarted = true;
 				n.closing = true;
-				if (n.recordState === "running") n.silent = true;
 				if (n.p2Running) n.p2Stopping = true;
 				out.push({ action: "owner:programs.shutdown(closing=true, stopAll)", next: n });
 			}
@@ -499,10 +513,11 @@ function buildProgramDeliveryModel(opts: {
 			},
 			{
 				name: "NoProgramLostResult",
-				description: "P1 delivers its result at least once",
+				description: "P1 delivers its result at least once unless explicitly stopped and aborted",
 				check: (s) => {
 					const terminal = s.restarted || (s.recordState !== "running" && !s.p2Running && (s.waitPhase === "none" || s.waitPhase === "done") && !s.closing);
-					return !terminal || s.deliveries.length >= 1;
+					const silencedStop = s.silent && s.recordState === "stopped" && (s.scriptResult === "aborted_by_stop" || s.scriptResult === "aborted_by_shutdown");
+					return !terminal || silencedStop || s.deliveries.length >= 1;
 				},
 			},
 			{
