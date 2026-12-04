@@ -529,6 +529,7 @@ export async function workbench({ pi: executable, paths, sessionDir }) {
     let busy = working();
     const show = () => conversation(modules, messages, { outputPad: settings.getOutputPad(), working: busy });
     let body = show();
+    let viewport;
     const border = themes.getEditorTheme().borderColor;
     let scroll = 0, page = 1, timer, reading, stale, closed, scrolled, hideBar;
     // Pi appends each finished message to the file, so the preview follows the Session as it works.
@@ -590,7 +591,7 @@ export async function workbench({ pi: executable, paths, sessionDir }) {
           timer = setTimeout(refresh);
         }
       },
-      invalidate() { body.invalidate(); },
+      invalidate() { viewport = undefined; body.invalidate(); },
       render(width, max) {
         if (busy !== working()) {
           busy = !busy;
@@ -598,16 +599,23 @@ export async function workbench({ pi: executable, paths, sessionDir }) {
         }
         const top = ['', border('─'.repeat(width))];
         const bar = width > 1 ? settings.getFullscreenScrollbar() : 'hidden';
-        // A copy: Pi's components return lines they keep.
-        const lines = [...body.render(bar === 'always' ? width - 1 : width)];
-        while (lines.length && !T.stripTerminalSequences(lines[0]).trim()) lines.shift();
+        const bodyWidth = bar === 'always' ? width - 1 : width;
+        // Keep the rendered lines read-only; scrolling only changes the visible slice.
+        if (viewport?.body !== body || viewport.width !== bodyWidth) {
+          const lines = body.render(bodyWidth);
+          let first = 0;
+          while (first < lines.length && !T.stripTerminalSequences(lines[first]).trim()) first++;
+          viewport = { body, width: bodyWidth, lines, first };
+        }
+        const { lines, first } = viewport;
+        const length = lines.length - first;
         page = Math.max(1, max - 2);
-        scroll = Math.min(scroll, Math.max(0, lines.length - page));
-        const end = lines.length - scroll, start = Math.max(0, end - page);
-        const shown = lines.slice(start, end);
-        if (bar !== 'always' && !(bar === 'auto' && scrolled && lines.length > page)) return [...top, ...shown];
-        const track = shown.length, size = Math.max(Math.min(2, track), Math.min(track, Math.round(track * track / lines.length)));
-        const offset = lines.length === track ? 0 : Math.round(start / (lines.length - track) * (track - size));
+        scroll = Math.min(scroll, Math.max(0, length - page));
+        const end = length - scroll, start = Math.max(0, end - page);
+        const shown = lines.slice(first + start, first + end);
+        if (bar !== 'always' && !(bar === 'auto' && scrolled && length > page)) return [...top, ...shown];
+        const track = shown.length, size = Math.max(Math.min(2, track), Math.min(track, Math.round(track * track / length)));
+        const offset = length === track ? 0 : Math.round(start / (length - track) * (track - size));
         const cell = row => row >= offset && row < offset + size ? theme.fg('scrollbarThumb', '┃') : theme.fg('scrollbarTrack', '│');
         return [...top, ...shown.map((line, row) => `${T.truncateToWidth(line, width - 1, '', true)}${cell(row)}`)];
       },

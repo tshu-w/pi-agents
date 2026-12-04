@@ -1,7 +1,7 @@
 import { readdir, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { discoverRoots, realPath } from './discovery.mjs';
-import { isLocked } from './locks.mjs';
+import { lockSnapshot } from './locks.mjs';
 import { markedFiles } from '../daemon/sessions.mjs';
 import { request } from './transport.mjs';
 
@@ -25,11 +25,12 @@ export async function rootSnapshot(paths, sessionDir, { signal, current } = {}) 
   const skip = new Set(await Promise.all([...online.values()].map(root => realPath(root.sessionFile))));
   const records = await discoverRoots(sessionDir, { extraFiles: await markedFiles(paths), skip, signal });
   const roots = [];
+  const locked = lockSnapshot(paths.locks);
   for (const record of records) {
     signal?.throwIfAborted();
     if (online.has(record.id)) continue;
     try {
-      record.state = isLocked(paths.locks, await realpath(record.sessionFile), record.id) ? 'running' : 'idle';
+      record.state = locked(await realpath(record.sessionFile), record.id) ? 'running' : 'idle';
     } catch (error) {
       if (error.code === 'ENOENT') continue;
       throw error;

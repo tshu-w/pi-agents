@@ -36,11 +36,11 @@ function startOf(pid) {
 let selfStart;
 const ownStart = () => selfStart ??= startOf(process.pid) || 0;
 
-function alive(owner) {
+function alive(owner, isAlive = pidAlive, startedAt = startOf) {
   if (owner.pid === process.pid) return owner.start === ownStart();
-  if (!pidAlive(owner.pid)) return false;
+  if (!isAlive(owner.pid)) return false;
   if (owner.start === 0) return true;
-  const started = startOf(owner.pid);
+  const started = startedAt(owner.pid);
   return Number.isNaN(started) || Math.abs(owner.start - started) < 3000;
 }
 
@@ -53,7 +53,8 @@ function lockFiles(stateDir, hash) {
   return names.flatMap(name => {
     const match = /^([0-9a-f]{64})\.(\d+)-(\d+)\.lock$/.exec(name);
     if (!match || (hash && match[1] !== hash)) return [];
-    return [{ path: join(stateDir, name), owner: { pid: Number(match[2]), start: Number(match[3]) } }];
+    const [, key, pid, start] = match;
+    return [{ hash: key, path: join(stateDir, name), owner: { pid: Number(pid), start: Number(start) } }];
   });
 }
 
@@ -77,7 +78,7 @@ function clearPreviousImage(stateDir, owner) {
     return key.slice(0, separator) === directory ? [keyHash(key.slice(separator + 1))] : [];
   }));
   for (const lock of lockFiles(stateDir)) {
-    if (lock.owner.pid === owner.pid && lock.owner.start === owner.start && !held.has(basename(lock.path).slice(0, 64))) removeFile(lock.path);
+    if (lock.owner.pid === owner.pid && lock.owner.start === owner.start && !held.has(lock.hash)) removeFile(lock.path);
   }
 }
 
@@ -177,6 +178,32 @@ function heldElsewhere(stateDir, sessionId) {
 
 export function isLocked(stateDir, sessionFile, id) {
   return lockKeys(sessionFile, id).some(key => heldElsewhere(stateDir, key));
+}
+
+// For a single listing only. Reservations and direct checks must read the live directory.
+export function lockSnapshot(stateDir) {
+  let index;
+  const processes = new Map();
+  const starts = new Map();
+  const isAlive = pid => {
+    if (!processes.has(pid)) processes.set(pid, pidAlive(pid));
+    return processes.get(pid);
+  };
+  const startedAt = pid => {
+    if (!starts.has(pid)) starts.set(pid, startOf(pid));
+    return starts.get(pid);
+  };
+  return (sessionFile, id) => lockKeys(sessionFile, id).some(key => {
+    if (locks.has(tableKey(stateDir, key))) return false;
+    if (!index) {
+      index = new Map();
+      for (const { hash, owner } of lockFiles(stateDir)) {
+        if (!index.has(hash)) index.set(hash, []);
+        index.get(hash).push(owner);
+      }
+    }
+    return index.get(keyHash(key))?.some(owner => alive(owner, isAlive, startedAt)) ?? false;
+  });
 }
 
 export function reserve(stateDir, sessionFile, id) {

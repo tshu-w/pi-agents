@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { isLocked, pruneLocks, reserve } from "../src/roots/locks.mjs";
+import { isLocked, lockSnapshot, pruneLocks, reserve } from "../src/roots/locks.mjs";
 
 const dir = mkdtempSync("/tmp/pa-locks-");
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -35,6 +35,28 @@ test("lock files go away on release, and those of a killed holder once pruned", 
 	await kill(child);
 	pruneLocks(dir);
 	assert.deepEqual(readdirSync(dir), []);
+});
+
+test("listing snapshots reuse observations without changing live lock checks", async () => {
+	const own = reserve(dir, file, "own");
+	try { assert.equal(lockSnapshot(dir)(file, "own"), false); }
+	finally { own.release(); }
+
+	const child = await holder();
+	try {
+		const snapshot = lockSnapshot(dir);
+		const other = join(dir, "other.jsonl");
+		assert.equal(snapshot(file), true);
+		assert.equal(snapshot(other, "lock-a"), true);
+		assert.equal(snapshot(other, "other"), false);
+		for (const name of locks()) renameSync(join(dir, name), join(dir, name.replace(/-\d+\.lock$/, "-1.lock")));
+		assert.equal(snapshot(file, "lock-a"), true);
+		assert.equal(lockSnapshot(dir)(file, "lock-a"), false);
+		assert.equal(isLocked(dir, file, "lock-a"), false);
+	} finally {
+		await kill(child);
+		pruneLocks(dir);
+	}
 });
 
 test("a killed holder's locks are taken over at once, as are locks whose PID another process reused", async () => {
@@ -113,6 +135,7 @@ test("a process shares its own lock table across symlinked state directories", (
 		symlinkSync(realLockDir, directLink);
 		assert.throws(() => reserve(directLink, file, "lock-symlink"), /Lock directory must be a private directory/);
 		assert.equal(isLocked(realLockDir, file, "lock-symlink"), false);
+		assert.equal(lockSnapshot(realLockDir)(file, "lock-symlink"), false);
 		const second = reserve(realLockDir, file, "lock-symlink");
 		first.release();
 		assert.equal(readdirSync(realLockDir).length, 2);

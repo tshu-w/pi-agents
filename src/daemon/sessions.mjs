@@ -3,7 +3,7 @@ import { open, readFile, realpath, rename, stat } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { relative, resolve } from 'node:path';
 import { discoverRoots, readRootFile, realPath } from '../roots/discovery.mjs';
-import { canonicalPath, isLocked } from '../roots/locks.mjs';
+import { canonicalPath, lockSnapshot } from '../roots/locks.mjs';
 import { readMains } from '../roots/mains.mjs';
 
 const MARKS_VERSION = 1;
@@ -109,10 +109,11 @@ export async function createSessions(paths, sessionDir) {
         if (record) records.push(record);
       }
       const rows = new Map();
+      const locked = lockSnapshot(paths.locks);
       for (const record of records) {
         let status = 'idle';
         if (!live.has(record.id)) {
-          try { if (isLocked(paths.locks, await realpath(record.sessionFile), record.id)) status = 'unknown'; }
+          try { if (locked(await realpath(record.sessionFile), record.id)) status = 'unknown'; }
           catch (error) { if (error.code === 'ENOENT') continue; throw error; }
         }
         rows.set(record.id, { id: record.id, name: record.name, title: record.title, reply: record.reply, cwd: record.cwd, sessionFile: record.sessionFile, updatedAt: record.updatedAt, status });
