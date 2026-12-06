@@ -96,13 +96,6 @@ Create, message, and coordinate Agents. `spawn` creates an Agent and sends its f
 
 Create, message, and coordinate Agents
 
-#### `promptGuidelines`
-
-- Use `agent(action='spawn', name=..., message=...)` for concrete, bounded work with a clear expected result. Keep the first message self-contained; use `context='fork'` only when the Agent needs the caller's conversation.
-- For independent work, start the Agents before waiting and partition tasks into non-overlapping responsibilities.
-- Use `agent(action='wait', ...)` when your next step or answer depends on Agent results. Prefer one longer wait over repeated short polling.
-- Keep Agents owned for bounded work; use `disown` for lasting work that should continue after you go offline.
-
 #### `parameters`
 
 - `action`: Operation and applicable parameters: `spawn(name, message, cwd?, context?, model?, thinkingLevel?, disown?)`, `send(target, message, deliverAs?)`, `wait(target?, timeout?)`, `list(query?, state?, limit?, offset?)`, or `abort(target)`.
@@ -115,7 +108,7 @@ Create, message, and coordinate Agents
 - `disown`: For `spawn`, start a root Agent the caller does not own (default: false).
 - `target`: Agent ID, name, or unique ID prefix for `send`, `wait`, or `abort`. `wait` and `send` with `deliverAs='write'` also accept an array. When omitted for `wait`, selects all owned Agents with pending inputs.
 - `deliverAs`: Delivery for `send` (default: followUp). followUp waits until the recipient's current turn ends; steer delivers after its current tool calls, before the next model call; write delivers like steer but does not wake an idle recipient and has no result, for notes the recipient need not act on.
-- `timeout`: Maximum seconds for `wait` (default: 30, min: 10, max: 3600). Timeout does not abort Agents.
+- `timeout`: Maximum seconds for `wait` (default: 300, min: 10, max: 3600). Timeout does not abort Agents.
 - `query`: Search query for `list`, matching ID, name, cwd, summaries, and user messages. Case-insensitive; spaces mean AND; `|` means OR.
 - `state`: State for `list`: running, waiting, queued, or idle.
 - `limit`: Maximum Agents returned by `list` (default: 20, max: 200).

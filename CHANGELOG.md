@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- The `agent` and `program` tools no longer add usage guidelines to the system prompt.
+- `wait` of `agent` and `program` defaults to 300 seconds instead of 30.
+
 ## [0.7.1] - 2026-12-03
 
 - Publishes the changes of 0.7.0, which was not published.
