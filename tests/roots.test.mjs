@@ -232,6 +232,29 @@ test("a root in another process is listed with its state and cannot be opened tw
 	await until(() => entriesOf(target.file).some((entry) => entry.type === "custom_message" && entry.content.startsWith('<agent-message name="sender" ') && entry.content.includes("\nnote\n")), "write");
 });
 
+test("a followUp to a root in a turn reports that it is queued", async () => {
+	const target = offlineRoot("busy-f", "busy");
+	const release = join(home, "busy-release");
+	process.env.AGENTS_TEST_RELEASE = release;
+	const { child } = runPi(["--session", target.file], target.cwd);
+	delete process.env.AGENTS_TEST_RELEASE;
+	const status = async () => {
+		try { return await request(paths.session(target.id), { action: "status" }, { timeoutMs: 1000 }); }
+		catch (error) { if (!["ENOENT", "ECONNREFUSED"].includes(error.code)) throw error; }
+	};
+	await until(async () => (await status())?.ready, "busy root");
+	const answered = (text) => entriesOf(target.file).some((entry) => entry.type === "message" && entry.message.role === "assistant" && textOf(entry.message.content).includes(`\n${text}\n`));
+	assert.equal(await sender.call({ action: "send", target: "busy-f", message: "first" }), "Input accepted by busy (busy-f).");
+	await until(async () => answered("first") && (await status())?.state === "idle", "first answer");
+	child.stdin.write(`${JSON.stringify({ type: "prompt", message: "hold" })}\n`);
+	await until(async () => (await status())?.state === "running", "held turn");
+	assert.equal(await sender.call({ action: "send", target: "busy-f", message: "second" }), "Input accepted by busy (busy-f), queued: its current turn is in progress.");
+	assert.equal(await sender.call({ action: "send", target: "busy-f", message: "third", deliverAs: "steer" }), "Input accepted by busy (busy-f).");
+	writeFileSync(release, "");
+	await until(() => answered("second"), "queued answer");
+	child.kill("SIGTERM");
+});
+
 test("a resumed root shows its last reply in the workbench before its next turn", async () => {
 	const target = offlineRoot("resumed-e", "resumed");
 	const timestamp = new Date().toISOString();

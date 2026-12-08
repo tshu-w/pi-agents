@@ -109,7 +109,9 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			rememberRoots((await roots.roots()).map((root) => root.id));
 			if (!node) return;
 			const ids = visibleIds(node.scopeId, true);
+			const queued = delivery === "followUp" && !node.stopped && node.busy();
 			node.receive(messageText(message.sender!, false, delivery, message.body, ids), delivery, message.id, sender(message.sender!, ids));
+			return queued;
 		},
 		treeIdle: () => node === undefined || treeIdle(node.rootId),
 		receivedIds: receivedMessageIds,

@@ -33,7 +33,8 @@ export interface RootEntry {
 }
 
 export interface RootHooks {
-	receive(message: RootMessage): void | Promise<void>;
+	/** Resolves true when the message waits for the recipient's current turn to end. */
+	receive(message: RootMessage): boolean | void | Promise<boolean | void>;
 	treeIdle(): boolean;
 	receivedIds(ctx: ExtensionContext): Iterable<string>;
 }
@@ -114,25 +115,26 @@ export function createRootRuntime(pi: ExtensionAPI, hooks: RootHooks) {
 		if (error) throw Object.assign(new Error(error), { code: "UNAVAILABLE" });
 		signal.throwIfAborted();
 		await redelivered;
+		let queued = false;
 		if (!seen.has(message.id)) {
 			// Kept until it is in the Session, so that a restart delivers it; the user's message carries no ID there.
 			if (!message.user) updateMailbox(message.recipient, (mailbox) => { mailbox.inbox.push(message); });
 			try {
-				await receive(message);
+				queued = await receive(message);
 			} catch (error) {
 				forget(message.recipient, message.id);
 				throw error;
 			}
 			settle();
 		}
-		return { accepted: true, messageId: message.id };
+		return { accepted: true, messageId: message.id, ...(queued && { queued }) };
 	}
 
-	async function receive(message: RootMessage) {
+	async function receive(message: RootMessage): Promise<boolean> {
 		seen.add(message.id);
 		const release = trackTreeWork(message.recipient);
 		try {
-			await hooks.receive(message);
+			return await hooks.receive(message) === true;
 		} catch (error) {
 			seen.delete(message.id);
 			throw error;
@@ -204,33 +206,33 @@ export function createRootRuntime(pi: ExtensionAPI, hooks: RootHooks) {
 		},
 
 		/** Sends to another root: inputs start it in a host through the daemon, writes reach it only while it runs. */
-		async send(target: { id: string; label: string }, delivery: RootDelivery, body: string, signal?: AbortSignal): Promise<void> {
+		async send(target: { id: string; label: string }, delivery: RootDelivery, body: string, signal?: AbortSignal): Promise<{ queued: boolean }> {
 			if (!active || !ready) throw new Error("This Session is not saved, so it cannot message other root Agents.");
 			const sender = { id: active.sessionManager.getSessionId(), ...(pi.getSessionName() ? { name: pi.getSessionName() } : {}) };
 			const message: RootMessage = { id: randomUUID(), sender, recipient: target.id, body, deliverAs: delivery };
-			const deliver = async () => {
+			const deliver = async (): Promise<{ queued?: boolean }> => {
 				if (delivery === "write") {
-					const receipt: { accepted?: boolean; messageId?: string } = await request(paths.session(target.id), { action: "deliver", message }, { signal });
+					const receipt: { accepted?: boolean; messageId?: string; queued?: boolean } = await request(paths.session(target.id), { action: "deliver", message }, { signal });
 					if (receipt?.accepted !== true || receipt.messageId !== message.id) {
 						throw Object.assign(new Error("Invalid acknowledgement"), { uncertainDelivery: true });
 					}
-					return;
+					return receipt;
 				}
 				// The recipient runs with this Session's Pi, environment, and pi-agents, which Pi loads once.
 				// The daemon has checked the recipient's acknowledgement.
 				const extension = pi.getAllTools().find((tool) => tool.name === "agent")!.sourceInfo.path;
 				const env = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
 				const launch = { ...piLaunch(piCli(), ["-e", extension], env), env };
-				await sendViaDaemon(paths, message, { sessionDir, launch, signal });
+				return await sendViaDaemon(paths, message, { sessionDir, launch, signal });
 			};
 			let resent = false;
 			try {
 				try {
-					await deliver();
+					return { queued: (await deliver()).queued === true };
 				} catch (error) {
 					if (!(error as SendError).uncertainDelivery || signal?.aborted) throw error;
 					resent = true;
-					await deliver();
+					return { queued: (await deliver()).queued === true };
 				}
 			} catch (error) {
 				if (signal?.aborted) throw new Error(`Sending to ${target.label} was cancelled.`);

@@ -37,6 +37,7 @@ export function registerAgentTool(
 
 	const { maxConcurrent, maxOutstanding } = limits;
 	const slotsBusy = `all ${maxConcurrent} slots are busy`;
+	const turnBusy = "its current turn is in progress";
 
 	pi.registerTool(waitingForSends(requireNode, defineTool({
 		name: "agent",
@@ -110,8 +111,7 @@ export function registerAgentTool(
 					const body = params.message;
 					const send = async (entry: Entry) => {
 						if (!entry.remote) return deliver(caller, entry, delivery, body);
-						await roots.send({ id: entry.id, label: label(entry, ids()) }, delivery, body, signal);
-						return { queued: false };
+						return roots.send({ id: entry.id, label: label(entry, ids()) }, delivery, body, signal);
 					};
 					if (delivery === "write") {
 						for (const entry of entries) await send(entry);
@@ -123,7 +123,7 @@ export function registerAgentTool(
 					const entry = entries[0]!;
 					const { queued } = await send(entry);
 					return {
-						content: [{ type: "text", text: `Input accepted by ${label(entry, ids())}${queued ? `, queued: ${slotsBusy}` : ""}.` }],
+						content: [{ type: "text", text: `Input accepted by ${label(entry, ids())}${queued ? `, queued: ${entry.remote ? turnBusy : slotsBusy}` : ""}.` }],
 						details: { id: entry.id, queued },
 					};
 				}

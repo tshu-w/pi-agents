@@ -136,8 +136,11 @@ Details:
 ```text
 Input accepted by <name> (<id>).
 Input accepted by <name> (<id>), queued: all <N> slots are busy.
+Input accepted by <name> (<id>), queued: its current turn is in progress.
 Write accepted by <name> (<id>), ...
 ```
+
+A `followUp` to another root Agent whose turn is in progress waits for that turn to end and reports the second queued form.
 
 Details:
 
