@@ -163,6 +163,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 				return query.busy;
 			},
 			sessionFile: () => ctx.sessionManager.getSessionFile(),
+			conversation: () => ({ entries: ctx.sessionManager.getEntries(), branch: ctx.sessionManager.getBranch() }),
 			model: () => {
 				const model = ctx.model;
 				return model && modelLabel(model.provider, model.id, model.reasoning ? pi.getThinkingLevel() : undefined);

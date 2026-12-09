@@ -25,6 +25,8 @@ export interface AgentNode {
 	busy(): boolean;
 	extensionsBusy?(): boolean;
 	sessionFile(): string | undefined;
+	/** Its Session's entries as they are now, and those of its current branch. */
+	conversation?(): { entries: any[]; branch: any[] };
 	model?(): string | undefined;
 	agents: Agents;
 	programs?: Programs;

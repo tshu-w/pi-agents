@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- `agent`'s `read` returns the latest entries of a visible Agent's conversation, or with `entryId` one entry in full, also while it works.
+
 ### Changed
 
 - **Breaking:** `agent`'s `abort` action is `interrupt`, its result `Agent <name> (<id>) interrupted.` with details `{ id, interrupted }`, and a Program Agent handle's `abort()` is `interrupt()`.

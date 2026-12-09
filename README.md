@@ -6,7 +6,7 @@ It includes a personal agent that delegates and stays free to talk.
 
 - **Async agents**: Agents run in parallel and report back when done.
 - **Persistent agents**: Agents keep running after the terminal closes. Check on and attach to them from the workbench.
-- **Inter-agent messaging**: Agents message each other, including across Pi instances.
+- **Inter-agent messaging**: Agents message each other, including across Pi instances, and read each other's conversations.
 - **Dynamic workflows**: Programs extend Pi's [codemode](https://pi.dev/docs/latest/codemode). The model writes JavaScript that calls tools and Agents to split long tasks recursively.
 
 ## Install

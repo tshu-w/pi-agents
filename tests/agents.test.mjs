@@ -313,6 +313,38 @@ async function reopenAndSend(file) {
 	return agentEntries(file).slice(before).map(({ data }) => [data.id.split(":")[1], data.state, data.result]);
 }
 
+test("read shows an Agent's latest entries oldest first, or one in full, also while it works and after its owner reopens", async () => {
+	const { file, id } = await answeredTwice();
+	const root = await startRoot({}, file);
+	const short = id.slice(0, 8);
+	const latest = await root.callResult({ action: "read", target: "worker", limit: 2 });
+	const { total } = latest.details;
+	const [question, answer] = latest.details.entries;
+	assert.deepEqual([question.role, answer.role], ["custom", "assistant"]);
+	assert.match(textOf(latest.content), new RegExp(`^Agent worker \\(${short}\\)  idle: latest entries \\(2/${total}, offset 0\\)\\n\\n${question.entryId}  custom  \\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d\\n  <agent-message [^\\n]*two </agent-message>\\n\\n${answer.entryId}  assistant  [^\\n]*\\n  answer:two\\|seen:one,two\\n\\n\\[${total - 2} older entries\\. Use offset=2 to continue\\.\\]$`));
+	assert.equal((await root.callResult({ action: "read", target: "worker", offset: 2, limit: 1 })).details.entries[0].role, "assistant");
+	assert.equal(await root.call({ action: "read", target: id, offset: total }), `No entries at offset ${total} (total: ${total}).`);
+	assert.match(await root.call({ action: "read", target: short, entryId: answer.entryId }), new RegExp(`^${answer.entryId}  assistant  [^\\n]*\\nanswer:two\\|seen:one,two$`));
+	await assert.rejects(root.call({ action: "read", target: "worker", entryId: "zzzz" }), new RegExp(`^Error: No entry zzzz in the conversation of worker \\(${short}\\)\\.$`));
+	await assert.rejects(root.call({ action: "read", target: "nobody" }), /No visible Agent matches "nobody"/);
+	// Its own conversation too.
+	assert.match(await root.call({ action: "read", target: root.session.sessionManager.getSessionId() }), / latest entries /);
+	// While it works, what it has stored so far.
+	root.state.hold = gate();
+	await root.call({ action: "send", target: "worker", message: "yak" });
+	await root.waitBusy(1);
+	assert.match(await root.call({ action: "read", target: "worker", limit: 1 }), new RegExp(`^Agent worker \\(${short}\\)  running: latest entries \\(1/\\d+, offset 0\\)\\n\\n\\S+  custom  [^\\n]*\\n  <agent-message [^\\n]*yak </agent-message>\\n\\n`));
+	root.state.hold.open();
+	await root.call({ action: "wait", target: "worker", timeout: 10 });
+	await root.close();
+	// Once its file is gone, its ID still resolves, and reading says so.
+	const dir = join(dirname(file), "subagents");
+	rmSync(join(dir, readdirSync(dir).find((name) => name.endsWith(`_${id}.jsonl`))));
+	const reopened = await startRoot({}, file);
+	await assert.rejects(reopened.call({ action: "read", target: short }), new RegExp(`^Error: worker \\(${short}\\) has no stored conversation\\.$`));
+	await reopened.close();
+});
+
 test("the owner's Session records an owned Agent once and each input change as one entry, and restores from them", async () => {
 	const { file, id } = await answeredTwice();
 	const entries = agentEntries(file);

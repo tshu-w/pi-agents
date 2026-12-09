@@ -44,7 +44,11 @@ When the user of a root Agent clears its queued messages, messages from other Ag
 
 `list` returns visible Agents with their ID, name, state, model, working directory, and a preview: an idle Agent's latest answer; otherwise its latest tool call or text, or the last user message or input it received if that is newer.
 
-### 2.5 interrupt
+### 2.5 read
+
+`read` returns the latest entries of a visible Agent's conversation, each with its ID and a preview, or one entry in full. It reads the Agent's current branch, also while a turn is in progress.
+
+### 2.6 interrupt
 
 `interrupt` stops an owned Agent's current turn and withdraws its queued inputs. The Agent stays available.
 
@@ -60,7 +64,7 @@ Owned Agents run independently of their owner's turns. When an owner goes offlin
 
 On an interrupt or when going offline, work that has not stopped within a timeout is abandoned and no longer counts as live work. It may keep running until the process exits, and the runtime reports the timeout.
 
-A root Agent is `running` while it has a turn in progress or pending messages, or while its tree has live work (§7 Task panel); otherwise it is `idle`.
+A root Agent is `running` while it has a turn in progress or pending messages, `waiting` while that turn waits in `wait` or, with no turn, while its tree has live work (§7 Task panel); otherwise it is `idle`. Other processes see a root Agent that is not `idle` as `running`.
 
 ## 4. Visibility and limits
 
@@ -90,7 +94,7 @@ A recipient sees each message with its sender's name and ID.
 
 #### `description`
 
-Create, message, and coordinate Agents. `spawn` creates an Agent and sends its first input; `send` sends an input or a write to a visible Agent; `wait` waits for owned Agents to finish; `list` finds visible Agents; `interrupt` stops an owned Agent's current turn and queued inputs while keeping it available. An Agent is owned by its spawner unless spawned with `disown`. When an owned Agent finishes an input, its owner receives a notification with the result; the Agent goes offline when its owner does. A disowned Agent is an independent root Agent that replies to its spawner with `send`. Owned Agents under the same root share `${maxConcurrent}` execution slots and a limit of `${maxOutstanding}` inputs that have not ended. Inputs that start a new turn queue when all slots are busy; new inputs are rejected at the input limit.
+Create, message, and coordinate Agents. `spawn` creates an Agent and sends its first input; `send` sends an input or a write to a visible Agent; `wait` waits for owned Agents to finish; `list` finds visible Agents; `read` reads a visible Agent's conversation; `interrupt` stops an owned Agent's current turn and queued inputs while keeping it available. An Agent is owned by its spawner unless spawned with `disown`. When an owned Agent finishes an input, its owner receives a notification with the result; the Agent goes offline when its owner does. A disowned Agent is an independent root Agent that replies to its spawner with `send`. Owned Agents under the same root share `${maxConcurrent}` execution slots and a limit of `${maxOutstanding}` inputs that have not ended. Inputs that start a new turn queue when all slots are busy; new inputs are rejected at the input limit.
 
 #### `promptSnippet`
 
@@ -98,7 +102,7 @@ Create, message, and coordinate Agents
 
 #### `parameters`
 
-- `action`: Operation and applicable parameters: `spawn(name, message, cwd?, context?, model?, thinkingLevel?, disown?)`, `send(target, message, deliverAs?)`, `wait(target?, timeout?)`, `list(query?, state?, limit?, offset?)`, or `interrupt(target)`.
+- `action`: Operation and applicable parameters: `spawn(name, message, cwd?, context?, model?, thinkingLevel?, disown?)`, `send(target, message, deliverAs?)`, `wait(target?, timeout?)`, `list(query?, state?, limit?, offset?)`, `read(target, limit?, offset?, entryId?)`, or `interrupt(target)`.
 - `name`: Name of the new Agent for `spawn`; unique among the caller's Agents.
 - `message`: Non-empty text for `spawn` or `send`.
 - `cwd`: Working directory for `spawn` (default: the caller's current working directory).
@@ -106,13 +110,14 @@ Create, message, and coordinate Agents
 - `model`: Model for `spawn` as provider/modelId (default: the caller's model).
 - `thinkingLevel`: Thinking level for `spawn`: off, minimal, low, medium, high, xhigh, or max (default: the caller's level).
 - `disown`: For `spawn`, start a root Agent the caller does not own (default: false).
-- `target`: Agent ID, name, or unique ID prefix for `send`, `wait`, or `interrupt`. `wait` and `send` with `deliverAs='write'` also accept an array. When omitted for `wait`, selects all owned Agents with pending inputs.
+- `target`: Agent ID, name, or unique ID prefix for `send`, `wait`, `read`, or `interrupt`. `wait` and `send` with `deliverAs='write'` also accept an array. When omitted for `wait`, selects all owned Agents with pending inputs.
 - `deliverAs`: Delivery for `send` (default: followUp). followUp waits until the recipient's current turn ends; steer delivers after its current tool calls, before the next model call; write delivers like steer but does not wake an idle recipient and has no result, for notes the recipient need not act on.
 - `timeout`: Maximum seconds for `wait` (default: 300, min: 10, max: 3600). Timeout does not interrupt Agents.
 - `query`: Search query for `list`, matching ID, name, cwd, summaries, and user messages. Case-insensitive; spaces mean AND; `|` means OR.
 - `state`: State for `list`: running (processing an input), waiting (turn ended; resumes when its background work returns), queued (input awaiting a slot), or idle (nothing pending).
-- `limit`: Maximum Agents returned by `list` (default: 20, max: 200).
-- `offset`: Number of Agents to skip for `list` (default: 0).
+- `limit`: Maximum Agents returned by `list` or entries by `read` (default: 20, max: 200), or lines to read for `read` with `entryId` (default: all lines).
+- `offset`: Number of Agents to skip for `list` or of the latest entries for `read` (default: 0), or the line to start from for `read` with `entryId` (1-indexed, default: 1).
+- `entryId`: Entry ID for `read`, to read that entry in full.
 
 #### Results
 
@@ -196,6 +201,36 @@ Details:
 
 `agents` is the current page; `total` counts all matches. `state` is the Agent's current state (§3).
 
+`read` returns the latest entries, oldest first, as pi-tape's `history` lists entries: each with its ID, its kind (`user`, `assistant`, `tool_call <tool>`, `tool_result <tool>`, `compaction`, `branch_summary`, or `custom`), its time, and a 200-character preview, without thinking; a tool call shows as `name(<JSON arguments>)`. As many as the output limit holds are shown, the latest kept:
+
+```text
+Agent <name> (<id>)  <state>: latest entries (<shown>/<total>, offset <offset>)
+
+<entryId>  <kind>  YYYY-MM-DD HH:MM
+  <preview>
+```
+
+When older entries remain:
+
+```text
+[N older entries. Use offset=X to continue.]
+```
+
+Without entries:
+
+```text
+Agent <name> (<id>) has no entries yet.
+No entries at offset <offset> (total: <total>).
+```
+
+Details:
+
+```text
+{ id, total, shown, offset, entries: [{ entryId, kind, role, toolName?, timestamp? }] }
+```
+
+With `entryId`, `read` returns that entry's header and its whole text, tool calls included, as `history` view does: `limit` lines from line `offset`, cut at Pi's output limits with `[Showing lines A-B of N. Use offset=X to continue.]`, or, when a line alone exceeds them, with a file holding the lines. Details are `{ id, entryId, offset, limit, totalLines, shownLines, truncation?, fullOutputPath? }`.
+
 `interrupt`:
 
 ```text
@@ -237,6 +272,10 @@ Input rejected: <N> inputs have not ended. Wait for results or interrupt an Agen
 
 ```text
 <name> (<id>) is not owned by the caller.
+```
+
+```text
+<name> (<id>) has no stored conversation.
 ```
 
 When an interrupted turn does not stop within the timeout (§3), `interrupt` fails with the following; only restarting Pi stops it.
