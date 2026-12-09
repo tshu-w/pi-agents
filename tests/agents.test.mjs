@@ -81,7 +81,7 @@ test("an owned Agent answers its first input, and its owner waits for it and is 
 	const spawned = await root.call({ action: "spawn", name: "worker", message: "hello" });
 	assert.match(spawned, /started\.$/);
 	const waited = await root.callResult({ action: "wait", target: "worker", timeout: 10 });
-	assert.deepEqual([textOf(waited.content), waited.details], ["Wait completed.", { pending: [] }]);
+	assert.deepEqual([textOf(waited.content), waited.details], ["All awaited Agents have ended.", { pending: [] }]);
 	assert.deepEqual(await resultsOf(root, 1), [["worker", "completed", "answer:hello|seen:hello"]]);
 	assert.equal(textOf((await notification(root.session, /^<agent-result /)).content).split('"')[3], idOf(spawned));
 	assert.equal(await root.call({ action: "wait", target: "worker", timeout: 10 }), "Nothing to wait for.");
@@ -220,7 +220,7 @@ test("a wait that starts while a send resolves its target waits for the input it
 	await root.call({ action: "wait", target: "worker", timeout: 10 });
 	// As when the host runs the calls of one message in parallel.
 	const [, waited] = await Promise.all([root.call({ action: "send", target: "worker", message: "two" }), root.call({ action: "wait", target: "worker", timeout: 10 })]);
-	assert.equal(waited, "Wait completed.");
+	assert.equal(waited, "All awaited Agents have ended.");
 	await root.close();
 });
 
@@ -252,7 +252,7 @@ test("inputs that end because their owner went offline are reported in one write
 	const offline = "Interrupted because you went offline.";
 	const reported = notificationsOf(reopened.session).filter((message) => message.details.results.some(({ body }) => body === offline));
 	assert.equal(reported.length, 1);
-	assert.equal(textOf(reported[0].content), ["first", "second"].map((name, index) => `<agent-result name="${name}" id="${ids[index]}" status="aborted">\n${offline}\n</agent-result>`).join("\n\n"));
+	assert.equal(textOf(reported[0].content), ["first", "second"].map((name, index) => `<agent-result name="${name}" id="${ids[index]}" status="failed">\n${offline}\n</agent-result>`).join("\n\n"));
 	assert.equal(reported[0].details.delivery, "write");
 	assert.equal(reopened.session.isStreaming, false);
 	assert.deepEqual(reopened.state.rootMessages, []);
@@ -281,7 +281,7 @@ test("a result a wait holds when its owner goes offline is reported when the own
 	const [reported] = notificationsOf(reopened.session);
 	assert.equal(textOf(reported.content), [
 		`<agent-result name="done" id="${done}" status="completed">\nanswer:one|seen:one\n</agent-result>`,
-		`<agent-result name="running" id="${running}" status="aborted">\nInterrupted because you went offline.\n</agent-result>`,
+		`<agent-result name="running" id="${running}" status="failed">\nInterrupted because you went offline.\n</agent-result>`,
 	].join("\n\n"));
 	await reopened.close();
 });
@@ -338,7 +338,7 @@ test("a full Agent record from an older Session is the baseline for the input en
 	});
 	writeFileSync(file, lines.map((entry) => JSON.stringify(entry)).join("\n") + "\n");
 	assert.deepEqual(await reopenAndSend(file), [
-		["2", "aborted", "The process exited before this input ended."],
+		["2", "failed", "The process exited before this input ended."],
 		["3", "queued", undefined], ["3", "running", undefined], ["3", "completed", "answer:three|seen:one,two,three"],
 	]);
 });
@@ -426,22 +426,22 @@ test("a steer queued for the waiting Agent ends wait early, and a write does not
 	assert.equal(settled, false);
 	agent.steer({ role: "user", content: [{ type: "text", text: "look" }], timestamp: Date.now() });
 	const result = await waiting;
-	assert.match(textOf(result.content), /^Wait interrupted by a new message\. Still pending: worker \(\S+\)$/);
+	assert.match(textOf(result.content), /^Wait interrupted by a new message\. Still running: worker \(\S+\)$/);
 	assert.equal(result.details.interrupted, true);
 	agent.clearAllQueues();
 	root.state.hold.open();
-	assert.equal(await root.call({ action: "wait", target: "worker", timeout: 10 }), "Wait completed.");
+	assert.equal(await root.call({ action: "wait", target: "worker", timeout: 10 }), "All awaited Agents have ended.");
 	assert.match((await resultsOf(root, 1))[0][2], /^answer:one/);
 	await root.close();
 });
 
-test("abort ends the current turn and queued inputs, and the Agent stays usable", async () => {
+test("interrupt ends the current turn and queued inputs, and the Agent stays usable", async () => {
 	const root = await startRoot();
 	root.state.hold = gate();
 	await root.call({ action: "spawn", name: "worker", message: "one" });
 	await root.call({ action: "send", target: "worker", message: "two" });
 	await root.waitBusy(1);
-	assert.match(await root.call({ action: "abort", target: "worker" }), /aborted\.$/);
+	assert.match(await root.call({ action: "interrupt", target: "worker" }), /interrupted\.$/);
 	// The owner aborted the inputs, so it is not notified of them.
 	assert.equal(await root.call({ action: "wait", target: "worker", timeout: 10 }), "Nothing to wait for.");
 	root.state.hold = undefined;
@@ -459,7 +459,7 @@ test("a steer sent while an owned Agent's turn is aborting runs in the next turn
 	const id = idOf(await root.call({ action: "spawn", name: "worker", message: "one" }));
 	await root.waitBusy(1);
 	const owner = globalThis[Symbol.for("pi-agents:runtime")].nodes.get(root.session.sessionManager.getSessionId());
-	const aborting = root.call({ action: "abort", target: "worker" });
+	const aborting = root.call({ action: "interrupt", target: "worker" });
 	await until(() => owner.agents.ownedTarget(id).turn?.abort.signal.aborted === true, "aborting turn");
 	await root.call({ action: "send", target: "worker", message: "two", deliverAs: "steer" });
 	root.state.hold = undefined;
@@ -505,14 +505,14 @@ test("the user's abort of a running turn and a queued input ends the queued inpu
 	const aborting = owner.agents.abortAgent(worker.id);
 	// While the turn stops, the withdrawn input has ended and no longer counts against the input limit.
 	await root.call({ action: "spawn", name: "other", message: "three" });
-	assert.deepEqual(worker.inputs.map((input) => input.state), ["running", "aborted"]);
+	assert.deepEqual(worker.inputs.map((input) => input.state), ["running", "cancelled"]);
 	root.state.stuck = false;
 	root.state.hold.open();
 	assert.equal(await aborting, true);
 	await root.call({ action: "wait", target: "other", timeout: 10 });
 	await resultsOf(root, 2);
 	await root.session.waitForIdle();
-	assert.deepEqual((await resultsOf(root, 2)).filter(([name]) => name === "worker"), [["worker", "aborted", ""]]);
+	assert.deepEqual((await resultsOf(root, 2)).filter(([name]) => name === "worker"), [["worker", "cancelled", "Cancelled by the user."]]);
 	await root.close();
 });
 
@@ -659,7 +659,7 @@ test("a turn that does not stop within the abort timeout is abandoned, and the t
 	root.state.stuck = true;
 	const id = idOf(await root.call({ action: "spawn", name: "worker", message: "one" }));
 	await root.waitBusy(1);
-	await assert.rejects(root.call({ action: "abort", target: "worker" }), /did not stop within the timeout/);
+	await assert.rejects(root.call({ action: "interrupt", target: "worker" }), /did not stop within the timeout/);
 	assert.equal(await root.call({ action: "wait", target: "worker", timeout: 10 }), "Nothing to wait for.");
 	assert.equal(globalThis.piAgentsTree.treeIdle(root.session.sessionManager.getSessionId()), true);
 	// An input sent meanwhile waits for the abandoned turn instead of joining it.

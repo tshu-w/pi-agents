@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { OFFLINE_RESULT, shortId, trackTreeWork, type Notice } from "../agents/registry.ts";
+import { CANCELLED_BY_OWNER, CANCELLED_BY_USER, OFFLINE_RESULT, shortId, trackTreeWork, type Notice } from "../agents/registry.ts";
 import { deferred, hold, settlesBy, waitFor, type Deferred, type Held, type WaitEnd } from "../agents/wait.ts";
 import { boundText } from "../output.ts";
 import { CLEANUP_TIMEOUT_MS, PROGRAM_TOOL_NAME, type ProgramFiles, type ProgramOutcome, type ProgramRunResult } from "./execute.ts";
@@ -97,8 +97,8 @@ export class Programs {
 		for (const program of this.programs.values()) {
 			const { record } = program;
 			if (ended(record)) continue;
-			record.state = "stopped";
-			record.content = [{ type: "text", text: "Script failed\nOutput:\nScript error:\nScript aborted: the caller went offline" }];
+			record.state = "failed";
+			record.content = [{ type: "text", text: `Script failed\nOutput:\nScript error:\n${OFFLINE_RESULT}` }];
 			record.isError = true;
 			record.offline = true;
 		}
@@ -109,9 +109,9 @@ export class Programs {
 		const records = this.list().filter((record) => record.offline || record.undelivered).reverse();
 		if (records.length === 0) return;
 		const notices = records.map((record) => {
-			if (record.undelivered || record.state !== "stopped") return this.notice(record);
+			if (record.undelivered) return this.notice(record);
 			const id = this.label(record);
-			return { text: `<${PROGRAM_RESULT_TAG} id="${id}" status="stopped">\n${OFFLINE_RESULT}\n</${PROGRAM_RESULT_TAG}>`, result: { id, status: record.state, body: OFFLINE_RESULT }, images: [] };
+			return { text: `<${PROGRAM_RESULT_TAG} id="${id}" status="failed">\n${OFFLINE_RESULT}\n</${PROGRAM_RESULT_TAG}>`, result: { id, status: "failed", body: OFFLINE_RESULT }, images: [] };
 		});
 		const images = notices.flatMap((notice) => notice.images);
 		this.hooks.write(notices.map(({ text }) => text).join("\n\n"), { results: notices.map(({ result }) => result), ...(images.length ? { images } : {}) });
@@ -125,7 +125,7 @@ export class Programs {
 	start(code: string, run: (id: string, signal: AbortSignal, abort: () => void, update: (result: unknown) => void) => Promise<ProgramRunResult>): ProgramRecord {
 		const id = randomUUID();
 		const controller = new AbortController();
-		return this.add(id, code, Date.now(), controller, (update) => run(id, controller.signal, () => controller.abort(new Error("Program stopped")), update));
+		return this.add(id, code, Date.now(), controller, (update) => run(id, controller.signal, () => controller.abort(new Error(CANCELLED_BY_USER)), update));
 	}
 
 	add(id: string, code: string, startedAt: number, controller: AbortController, run: (update: (result: unknown) => void) => Promise<ProgramRunResult>): ProgramRecord {
@@ -187,13 +187,13 @@ export class Programs {
 		return () => this.viewers.delete(listener);
 	}
 
-	async stop(program: Running, reason = "Program stopped"): Promise<boolean> {
+	async stop(program: Running, reason = CANCELLED_BY_OWNER): Promise<boolean> {
 		if (ended(program.record)) return false;
 		if (!this.closing) program.silent = true;
 		program.controller?.abort(new Error(reason));
 		if (!await settlesBy(program.done!, Date.now() + CLEANUP_TIMEOUT_MS)) {
 			program.abandoned = true;
-			this.end(program, "stopped", [{ type: "text", text: "Script failed\nOutput:\n" }, { type: "text", text: CLEANUP_ERROR }], true, undefined, true);
+			this.end(program, reason === OFFLINE_RESULT ? "failed" : "cancelled", [{ type: "text", text: "Script failed\nOutput:\n" }, { type: "text", text: CLEANUP_ERROR }], true, undefined, true);
 			program.release?.();
 		}
 		if (program.abandoned) throw new Error(`Program ${this.label(program.record)} did not stop within the timeout and may still be running.`);
@@ -224,7 +224,7 @@ export class Programs {
 
 	async shutdown(): Promise<void> {
 		this.closing = true;
-		const stopped = await Promise.allSettled([...this.programs.values()].map((program) => this.stop(program, "the caller went offline")));
+		const stopped = await Promise.allSettled([...this.programs.values()].map((program) => this.stop(program, OFFLINE_RESULT)));
 		const errors = stopped.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
 		if (errors.length > 0) throw new Error(errors.map((error) => error instanceof Error ? error.message : String(error)).join("\n"));
 	}
@@ -235,7 +235,7 @@ export class Programs {
 		record.state = outcome;
 		record.content = content;
 		record.isError = isError;
-		program.aborted = outcome === "stopped" && aborted;
+		program.aborted = aborted;
 		const silenced = Boolean(program.silent && program.aborted);
 		if (this.closing && !silenced) {
 			if (program.aborted) record.offline = true;

@@ -77,10 +77,11 @@ export function programScope(
 			}
 			const { record, timedOut } = await agents.request(agentId, text, delivery, sender(from, ids), schema, timeout === undefined ? undefined : timeout * 1000);
 			if (record.state === "completed") return schema === undefined ? record.result : record.value;
+			if (timedOut) throw new Error(`Agent ${label(agent, agents.ids())} timed out after ${timeout} seconds.`);
 			if (record.state === "failed") throw new Error(`Agent ${label(agent, agents.ids())} failed: ${record.result}`);
-			throw Object.assign(new Error(timedOut ? `Agent ${label(agent, agents.ids())} timed out after ${timeout} seconds.` : `Agent ${label(agent, agents.ids())} was aborted.`), { cancelled: true });
+			throw Object.assign(new Error(`Agent ${label(agent, agents.ids())} was cancelled.`), { cancelled: true });
 		},
-		abort: async (agentId) => {
+		interrupt: async (agentId) => {
 			await agents.abort(agents.ownedTarget(agentId));
 		},
 	};

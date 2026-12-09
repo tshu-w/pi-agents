@@ -195,7 +195,7 @@ export function treeEntries(scopeId: string): Entry[] {
 		id: root.id,
 		name: root.name(),
 		cwd: root.cwd(),
-		state: root.busy() || !treeIdle(root.rootId) ? "running" : "idle",
+		state: root.busy() ? (root.agents.waiting > 0 ? "waiting" : "running") : treeIdle(root.rootId) ? "idle" : "waiting",
 		sessionFile: root.sessionFile(),
 	}];
 	const visit = (node: AgentNode) => {
@@ -268,6 +268,8 @@ export function deliver(
 
 export const MESSAGE_TAG = "agent-message";
 export const OFFLINE_RESULT = "Interrupted because you went offline.";
+export const CANCELLED_BY_USER = "Cancelled by the user.";
+export const CANCELLED_BY_OWNER = "Cancelled by its owner.";
 const REPLY_NOTE = ' note="The sender does not see your answer; use send to reply"';
 // The note older messages carry.
 const OLD_REPLY_NOTE = ' note="Reply with send"';

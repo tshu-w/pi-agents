@@ -4,6 +4,10 @@
 
 ### Changed
 
+- **Breaking:** `agent`'s `abort` action is `interrupt`, its result `Agent <name> (<id>) interrupted.` with details `{ id, interrupted }`, and a Program Agent handle's `abort()` is `interrupt()`.
+- **Breaking:** Outcomes: `agent-result` is `completed`, `failed`, or `cancelled` instead of `aborted`; `program-result` and Program states are `succeeded`, `failed`, or `cancelled` instead of `completed` and `stopped`. Timeouts, and inputs and Programs that end because their caller went offline or its process exited, are `failed`; only a stop by the user or the owner is `cancelled`, and its result ends with `Cancelled by the user.` or `Cancelled by its owner.` A `send()` timeout shows its call as `error`. Sessions keep the old values they recorded.
+- **Breaking:** An Agent whose turn ended is `waiting` while Agents it owns or its background Programs are still live, and a root that is not busy is `waiting` instead of `running` while its tree has live work.
+- `wait` ends with `All awaited Agents have ended.` or `All awaited Programs have ended.` instead of `Wait completed.`, and names the rest as `Still running:` for Agents too. A failed Program names its Agent calls as `Agent calls made before the script ended`.
 - The `agent` and `program` tools no longer add usage guidelines to the system prompt.
 - `wait` of `agent` and `program` defaults to 300 seconds instead of 30.
 

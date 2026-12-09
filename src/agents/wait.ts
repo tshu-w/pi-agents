@@ -3,11 +3,12 @@ import type { Notice, NotifiedResult } from "./registry.ts";
 // Pi does not report steers queued by extensions, so a wait checks the queue this often.
 const STEER_POLL_MS = 250;
 
-export type WaitEnd = "completed" | "timedOut" | "interrupted" | "nothing";
+export type WaitEnd = "ended" | "timedOut" | "interrupted" | "nothing";
 
-export function waitText(end: WaitEnd, still: string): string {
+/** `what`: what was awaited, such as Agents; `still`: those still running. */
+export function waitText(end: WaitEnd, what: string, still: string): string {
 	if (end === "nothing") return "Nothing to wait for.";
-	if (end === "completed") return "Wait completed.";
+	if (end === "ended") return `All awaited ${what} have ended.`;
 	return `${end === "timedOut" ? "Wait timed out." : "Wait interrupted by a new message."} ${still}`;
 }
 
@@ -116,7 +117,7 @@ export async function waitFor<T>(
 		}
 		signal?.throwIfAborted();
 		const still = pending();
-		return { end: still.length === 0 ? "completed" : interrupted ? "interrupted" : "timedOut", pending: still };
+		return { end: still.length === 0 ? "ended" : interrupted ? "interrupted" : "timedOut", pending: still };
 	} finally {
 		waitable.waits.splice(waitable.waits.indexOf(held), 1);
 		const released = waitable.closing() ? undefined : release(held);

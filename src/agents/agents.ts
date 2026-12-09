@@ -26,10 +26,13 @@ import {
 	addProgramSpend,
 	addSpend,
 	label,
+	liveWork,
 	messageText,
 	MESSAGE_TYPE,
 	nodes,
 	OFFLINE_RESULT,
+	CANCELLED_BY_OWNER,
+	CANCELLED_BY_USER,
 	resolveTarget,
 	scheduler,
 	sender,
@@ -68,7 +71,10 @@ export function notePromptSections(ctx: ExtensionContext, sections: Record<strin
 	promptSections.set(ctx.sessionManager, sections);
 }
 
-export type Outcome = "completed" | "failed" | "aborted";
+export type Outcome = "completed" | "failed" | "cancelled";
+/** How a stop ends the inputs it stops: as cancelled, by the user or the owner, or as failed, such as on a timeout or when the caller goes offline. */
+export type Ending = { outcome: Outcome; result: string };
+const BY_OWNER: Ending = { outcome: "cancelled", result: CANCELLED_BY_OWNER };
 type ThinkingLevel = ReturnType<ExtensionAPI["getThinkingLevel"]>;
 type Model = NonNullable<ExtensionContext["model"]>;
 type QueuedMessage = Parameters<AgentSession["agent"]["steer"]>[0];
@@ -148,7 +154,7 @@ function lastAnswer(session: AgentSession, before: number): { outcome: Outcome; 
 		return { outcome: "failed", result: "The turn ended without an answer." };
 	}
 	const text = assistant.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("\n");
-	if (assistant.stopReason === "aborted") return { outcome: "aborted", result: text };
+	if (assistant.stopReason === "aborted") return { outcome: "cancelled", result: text };
 	if (assistant.stopReason === "error") return { outcome: "failed", result: assistant.errorMessage || "Model request failed" };
 	return { outcome: "completed", result: text };
 }
@@ -176,7 +182,8 @@ export function steerQueued(agent: AgentSession["agent"] | undefined): boolean {
 export const RESULT_TAG = "agent-result";
 
 function ended(input: InputRecord): boolean {
-	return input.state === "completed" || input.state === "failed" || input.state === "aborted";
+	// Sessions of older versions recorded "aborted".
+	return input.state !== "queued" && input.state !== "running";
 }
 
 interface Input {
@@ -207,6 +214,14 @@ interface Turn {
 	spent: Spend;
 	finished: boolean;
 	done: Deferred;
+	/** How the stop that aborted it ends its inputs. */
+	ending?: Ending;
+}
+
+/** The answer of a stopped turn: its partial answer, then why it stopped. */
+function stopped(turn: Turn, partial: string): Ending {
+	const { outcome, result } = turn.ending ?? { outcome: "cancelled", result: "" };
+	return { outcome, result: [partial, result].filter(Boolean).join("\n\n") };
 }
 
 interface Prepared {
@@ -283,8 +298,12 @@ export class Agents {
 		return { state: this.state(agent), pending: agent.queue.length, since: agent.turn?.since, spent: agent.turn?.spent };
 	}
 
+	// Waiting: in a `wait`, or its turn ended while its background work, owned Agents and background Programs, goes on and wakes it when it returns.
 	private state(agent: Owned): AgentState {
-		if (!agent.turn) return "idle";
+		if (!agent.turn) {
+			const node = nodes.get(agent.record.id);
+			return node && liveWork(node) > 0 ? "waiting" : "idle";
+		}
 		if (!agent.turn.slot) return "queued";
 		return (nodes.get(agent.record.id)?.agents.waiting ?? 0) > 0 ? "waiting" : "running";
 	}
@@ -339,7 +358,7 @@ export class Agents {
 				session.clearSteeringQueue();
 				for (const message of queue!) if (!user(message)) session.steer(message);
 			}
-			this.end(agent, ending, "aborted", "");
+			this.end(agent, ending, "cancelled", "");
 			if (turn && !turn.started && turn.inputs.length === 0) turn.abort.abort();
 			this.changed();
 		}
@@ -356,7 +375,7 @@ export class Agents {
 
 	async abortAgent(id: string): Promise<boolean> {
 		const agent = this.agents.get(id);
-		return agent ? this.abort(agent) : false;
+		return agent ? this.abort(agent, { ending: { outcome: "cancelled", result: CANCELLED_BY_USER } }) : false;
 	}
 
 	ownedTarget(target: string): Owned {
@@ -415,7 +434,7 @@ export class Agents {
 		this.add(agent, input, delivery);
 		let stopping: Promise<void> | undefined;
 		const timer = timeoutMs === undefined ? undefined : setTimeout(() => {
-			stopping = this.cancel(agent, input);
+			stopping = this.cancel(agent, input, { outcome: "failed", result: `Timed out after ${timeoutMs / 1000} seconds.` });
 			stopping.catch(() => {});
 		}, timeoutMs);
 		try {
@@ -424,7 +443,7 @@ export class Agents {
 			clearTimeout(timer);
 		}
 		await stopping;
-		return { record: input.record!, timedOut: stopping !== undefined && input.record!.state === "aborted" };
+		return { record: input.record!, timedOut: stopping !== undefined && input.record!.state === "failed" };
 	}
 
 	submit(id: string, value: unknown): void {
@@ -469,7 +488,7 @@ export class Agents {
 		}
 	}
 
-	async abort(agent: Owned, { silent = false, deadline = Date.now() + SHUTDOWN_TIMEOUT_MS } = {}): Promise<boolean> {
+	async abort(agent: Owned, { silent = false, deadline = Date.now() + SHUTDOWN_TIMEOUT_MS, ending = BY_OWNER }: { silent?: boolean; deadline?: number; ending?: Ending } = {}): Promise<boolean> {
 		const turn = agent.turn;
 		if (!turn && agent.queue.length === 0) return false;
 		if (silent) {
@@ -477,25 +496,26 @@ export class Agents {
 			for (const input of inputs) input.silent = true;
 			this.settle(inputs.flatMap((input) => input.record ? [input.record] : []));
 		}
-		this.end(agent, agent.queue.splice(0), "aborted", "", { withhold: turn?.withheld });
+		this.end(agent, agent.queue.splice(0), ending.outcome, ending.result, { withhold: turn?.withheld });
 		this.changed();
-		if (turn) await this.stop(agent, turn, deadline);
+		if (turn) await this.stop(agent, turn, deadline, ending);
 		return true;
 	}
 
-	private async cancel(agent: Owned, input: Input): Promise<void> {
+	private async cancel(agent: Owned, input: Input, ending: Ending): Promise<void> {
 		const index = agent.queue.indexOf(input);
 		if (index !== -1) {
 			agent.queue.splice(index, 1);
-			this.end(agent, [input], "aborted", "");
+			this.end(agent, [input], ending.outcome, ending.result);
 			this.changed();
 		} else if (agent.turn?.inputs.includes(input)) {
-			await this.stop(agent, agent.turn, Date.now() + SHUTDOWN_TIMEOUT_MS);
+			await this.stop(agent, agent.turn, Date.now() + SHUTDOWN_TIMEOUT_MS, ending);
 		}
 	}
 
-	private async stop(agent: Owned, turn: Turn, deadline: number): Promise<void> {
+	private async stop(agent: Owned, turn: Turn, deadline: number, ending: Ending): Promise<void> {
 		agent.stopped = true;
+		turn.ending ??= ending;
 		turn.abort.abort();
 		const stopping = (async () => {
 			if (turn.started && agent.session) {
@@ -506,7 +526,7 @@ export class Agents {
 			await turn.done.promise;
 		})();
 		if (!await settlesBy(stopping, deadline)) {
-			this.finish(agent, turn, { outcome: "aborted", result: "" });
+			this.finish(agent, turn, turn.ending);
 			throw new Error(`Agent ${label(agent.record, this.ids())} did not stop within the timeout and may still be running.`);
 		}
 	}
@@ -533,7 +553,7 @@ export class Agents {
 			if (!record.inputs.some((input) => !ended(input))) continue;
 			for (const input of record.inputs) {
 				if (ended(input)) continue;
-				input.state = "aborted";
+				input.state = "failed";
 				input.result = "The process exited before this input ended.";
 				input.offline = true;
 			}
@@ -550,7 +570,7 @@ export class Agents {
 			const short = shortId(agentId, ids);
 			const input = this.agents.get(agentId)?.record.inputs.find((candidate) => candidate.id === id);
 			if (!input || input.offline) {
-				return { text: `<${RESULT_TAG} name="${name}" id="${short}" status="aborted">\n${OFFLINE_RESULT}\n</${RESULT_TAG}>`, result: { name, id: short, status: "aborted", body: OFFLINE_RESULT } };
+				return { text: `<${RESULT_TAG} name="${name}" id="${short}" status="failed">\n${OFFLINE_RESULT}\n</${RESULT_TAG}>`, result: { name, id: short, status: "failed", body: OFFLINE_RESULT } };
 			}
 			const { kept, notice, details } = boundText(input.result ?? "", "pi-agents-notification");
 			return {
@@ -566,7 +586,7 @@ export class Agents {
 		this.closing = true;
 		const deadline = Date.now() + SHUTDOWN_TIMEOUT_MS;
 		const agents = [...this.agents.values()];
-		const aborted = await Promise.allSettled(agents.map((agent) => this.abort(agent, { deadline })));
+		const aborted = await Promise.allSettled(agents.map((agent) => this.abort(agent, { deadline, ending: { outcome: "failed", result: OFFLINE_RESULT } })));
 		const close = async (agent: Owned, session: AgentSession) => {
 			try {
 				if (!await settlesBy(session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" }), deadline)) {
@@ -661,7 +681,7 @@ export class Agents {
 	}
 
 	private async runTurn(agent: Owned, turn: Turn): Promise<void> {
-		let answer: { outcome: Outcome; result: string } = { outcome: "aborted", result: "" };
+		let answer: Ending = { outcome: "cancelled", result: "" };
 		try {
 			await scheduler.acquireQueued(this.self.rootId, agent.record.id, this.limits.maxConcurrent, turn.abort.signal);
 			turn.slot = true;
@@ -694,15 +714,15 @@ export class Agents {
 				}
 			}
 			const last = lastAnswer(session, before);
-			answer = !turn.abort.signal.aborted ? last : { outcome: "aborted", result: last.outcome === "failed" ? "" : last.result };
+			answer = !turn.abort.signal.aborted ? last : stopped(turn, last.outcome === "failed" ? "" : last.result);
 		} catch (error) {
-			if (!turn.abort.signal.aborted) answer = { outcome: "failed", result: error instanceof Error ? error.message : String(error) };
+			answer = !turn.abort.signal.aborted ? { outcome: "failed", result: error instanceof Error ? error.message : String(error) } : stopped(turn, "");
 		} finally {
 			this.finish(agent, turn, answer);
 		}
 	}
 
-	private finish(agent: Owned, turn: Turn, answer: { outcome: Outcome; result: string }): void {
+	private finish(agent: Owned, turn: Turn, answer: Ending = { outcome: "cancelled", result: "" }): void {
 		if (turn.finished) return;
 		turn.finished = true;
 		if (turn.slot) scheduler.release(this.self.rootId, agent.record.id);
@@ -726,7 +746,7 @@ export class Agents {
 			record.state = outcome;
 			record.result = result;
 			if (this.closing) record.offline = true;
-			if (input.schema !== undefined && outcome !== "aborted") {
+			if (input.schema !== undefined && outcome !== "cancelled") {
 				if (input.submitted) {
 					record.state = "completed";
 					record.value = input.submitted.value;

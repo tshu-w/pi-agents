@@ -3,11 +3,12 @@ import type { CodemodeResult, CodemodeTool } from "@earendil-works/pi-codemode";
 import type { AgentToolResult, AgentToolUpdateCallback, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { loadCodemode, loadPiCodemode, loadPiWorkerSource } from "./codemode.ts";
 import type { DetachedCallOptions } from "./pi-patches.ts";
+import { CANCELLED_BY_OWNER, CANCELLED_BY_USER, OFFLINE_RESULT } from "../agents/registry.ts";
 
 export const PROGRAM_TOOL_NAME = "program";
 export const CLEANUP_TIMEOUT_MS = 15_000;
 
-export type ProgramOutcome = "completed" | "failed" | "stopped";
+export type ProgramOutcome = "succeeded" | "failed" | "cancelled";
 
 export interface ProgramFiles {
 	read: string[];
@@ -303,16 +304,21 @@ export async function executeProgram(
 	} finally {
 		if (!scriptEnded) extras.ended();
 	}
-	const aborted = !extras.result?.ok && extras.result?.error.kind === "aborted";
-	const outcome: ProgramOutcome = extras.result?.ok
-		? "completed"
-		: aborted || extras.result?.error.kind === "timeout" ? "stopped" : "failed";
+	const aborted = !extras.result?.ok && (extras.result?.error.kind === "aborted" || (!extras.result && signal.aborted));
+	let outcome: ProgramOutcome = extras.result?.ok ? "succeeded" : "failed";
+	if (aborted) {
+		// The reason replaces codemode's `Script aborted: <reason>` line; one not of this package's is the user's.
+		const reason = signal.reason instanceof Error ? signal.reason.message : "";
+		const ending = [CANCELLED_BY_USER, CANCELLED_BY_OWNER, OFFLINE_RESULT].includes(reason) ? reason : CANCELLED_BY_USER;
+		outcome = ending === OFFLINE_RESULT ? "failed" : "cancelled";
+		for (const item of result.content) if (item.type === "text") item.text = item.text.replace(/^Script aborted: .*$/m, ending);
+	}
 	// codemode marks calls cut off by the script ending only in its result, after the last update.
 	seen = (result.details as { calls?: CallRecord[] } | undefined)?.calls ?? seen;
 	if (own.length > 0) result.details = { ...(result.details as object | undefined), calls: merged() };
-	if (outcome !== "completed" && own.length > 0) {
-		appendNote(result.content, `Agent calls made before the failure (they are not undone): ${callNames(own.map((entry) => entry.record), true)}`);
-	} else if (outcome === "completed") {
+	if (outcome !== "succeeded" && own.length > 0) {
+		appendNote(result.content, `Agent calls made before the script ended (they are not undone): ${callNames(own.map((entry) => entry.record), true)}`);
+	} else if (outcome === "succeeded") {
 		const stopped = [...seen.filter((call) => call.status === "cancelled"), ...cutOff];
 		if (stopped.length > 0) appendNote(result.content, `Calls still running when the script returned were cancelled; their effects are not undone: ${callNames(stopped, false)}`);
 	}

@@ -135,11 +135,11 @@ test("/program runs a saved script before the Session has a reply, and adds the 
 test("a background Program runs on after run returns and notifies its caller with its result", async () => {
 	const root = await startRoot();
 	const id = idOf(await root.text({ action: "run", background: true, code: "await tools.read({ path: 'note.txt' }); return 'done'" }));
-	await until(() => root.messages.some((message) => message.startsWith(`<program-result id="${id}" status="completed">`) && message.includes("done")), "notification");
+	await until(() => root.messages.some((message) => message.startsWith(`<program-result id="${id}" status="succeeded">`) && message.includes("done")), "notification");
 	assert.equal(await root.text({ action: "wait", timeout: 10 }), "Nothing to wait for.");
-	assert.match(await root.text({ action: "list" }), new RegExp(`^${id}  completed$`));
+	assert.match(await root.text({ action: "list" }), new RegExp(`^${id}  succeeded$`));
 	const { details } = await root.call({ action: "list" });
-	assert.deepEqual([details.total, details.programs.map((program) => [program.id.startsWith(id), program.state])], [1, [[true, "completed"]]]);
+	assert.deepEqual([details.total, details.programs.map((program) => [program.id.startsWith(id), program.state])], [1, [[true, "succeeded"]]]);
 	const past = await root.call({ action: "list", offset: 1 });
 	assert.deepEqual([past.content[0].text, past.details], ["No Programs.", { total: 1, programs: [] }]);
 	// The notification also carries the images of the result.
@@ -162,7 +162,7 @@ test("a wait delivers the notifications of the Agents it waits for as one when i
 	const waiting = root.text({ action: "wait", target: ["a", "b"], timeout: 60 }, "agent");
 	await new Promise((resolve) => setTimeout(resolve, 300));
 	root.state.hold.open();
-	assert.equal(await waiting, "Wait completed.");
+	assert.equal(await waiting, "All awaited Agents have ended.");
 	await root.session.waitForIdle();
 	const [message, ...rest] = notificationsOf(root.session);
 	assert.equal(rest.length, 0);
@@ -246,7 +246,7 @@ test("a Program's Agent calls show beside its tool calls, and its result names t
 	// A Program without Agent calls names a cut-off tool call too.
 	assert.match(textOf((await root.call({ action: "run", code: "tools.read({ path: 'note.txt' }); return 'early'" })).content), /early\n\nCalls still running.*: read$/);
 	const failed = await root.call({ action: "run", code: "agent({ name: 'slow' }).send('hold'); throw new Error('boom')" });
-	assert.match(textOf(failed.content), /\n\nAgent calls made before the failure.*: agent slow \(cancelled\)$/);
+	assert.match(textOf(failed.content), /\n\nAgent calls made before the script ended.*: agent slow \(cancelled\)$/);
 	root.state.hold.open();
 	await root.close();
 });
@@ -259,19 +259,20 @@ test("stop and timeout stop background Programs", async () => {
 	const spinning = idOf(await root.text({ action: "run", background: true, code: "while (true) {}" }));
 	// Only the Program that timed out notifies its caller.
 	const notified = (message) => message.startsWith("<program-result ");
-	await until(() => root.messages.some((message) => message.startsWith(`<program-result id="${timedOut}" status="stopped">`)), "timeout notification");
+	await until(() => root.messages.some((message) => message.startsWith(`<program-result id="${timedOut}" status="failed">`)), "timeout notification");
 	await root.text({ action: "stop", target: stopped });
 	await root.text({ action: "stop", target: spinning });
 	await root.session.waitForIdle();
 	assert.equal(await root.text({ action: "wait", target: [stopped, timedOut, spinning], timeout: 10 }), "Nothing to wait for.");
 	const listed = await root.text({ action: "list" });
-	for (const id of [stopped, timedOut, spinning]) assert.match(listed, new RegExp(`^${id}  stopped$`, "m"));
+	for (const id of [stopped, spinning]) assert.match(listed, new RegExp(`^${id}  cancelled$`, "m"));
+	assert.match(listed, new RegExp(`^${timedOut}  failed$`, "m"));
 	// Collapsed, a notification shows its result as a line with its output below.
 	pi.initTheme("dark");
 	const theme = { fg: (_color, text) => text, bg: (_color, text) => text, bold: (text) => text };
 	const message = await notification(root.session, new RegExp(`^<program-result id="${timedOut}" `));
 	const shown = stripVTControlCharacters(root.session.extensionRunner.getMessageRenderer("pi-agents")(message, { expanded: false, outputPad: 1 }, theme).render(10000).map((line) => line.trimEnd()).join("\n"));
-	assert.match(shown, new RegExp(`\n Program ${timedOut}  stopped  [\\d.]+s\n   Script error:\n`));
+	assert.match(shown, new RegExp(`\n Program ${timedOut}  failed  [\\d.]+s\n   Script error:\n`));
 	assert.deepEqual(root.messages.filter(notified).map((message) => message.split('"')[1]), [timedOut]);
 	await root.close();
 });
@@ -284,9 +285,9 @@ test("a foreground run still running after the threshold moves to the background
 	assert.ok(moved.details.id.startsWith(id));
 	assert.match(await root.text({ action: "list" }), new RegExp(`^${id}  running$`));
 	root.state.hold.open();
-	await notification(root.session, new RegExp(`^<program-result id="${id}" status="completed">\\n[\\s\\S]*answer:hold`));
+	await notification(root.session, new RegExp(`^<program-result id="${id}" status="succeeded">\\n[\\s\\S]*answer:hold`));
 	const timedOut = /^Program (\S+) moved/.exec(await root.text({ action: "run", code: "while (true) await tools.read({ path: 'note.txt' })", timeout: 1 }))[1];
-	await notification(root.session, new RegExp(`^<program-result id="${timedOut}" status="stopped">`));
+	await notification(root.session, new RegExp(`^<program-result id="${timedOut}" status="failed">`));
 	await root.close();
 });
 
@@ -347,7 +348,7 @@ test("a background Program's calls keep distinct IDs across turns, and their hoo
 	await turn;
 	assert.equal(foreground.aborted, true);
 	await root.text({ action: "wait", target: id, timeout: 10 });
-	await notification(root.session, new RegExp(`^<program-result id="${id}" status="completed">[\\s\\S]*done\n</program-result>$`));
+	await notification(root.session, new RegExp(`^<program-result id="${id}" status="succeeded">[\\s\\S]*done\n</program-result>$`));
 	const background = hooks.calls.filter((call) => call.path === "note.txt");
 	assert.equal(background.length, 4);
 	assert.equal(new Set(background.map((call) => call.id)).size, 4);
@@ -365,7 +366,7 @@ test("a background Program's calls keep distinct IDs across turns, and their hoo
 	const caller = await root.call({ action: "run", code: "await tools.read({ path: 'note.txt' }); await tools.read({ path: 'note.txt' }); return 'fg'" });
 	assert.match(textOf(caller.content), /fg$/);
 	await root.text({ action: "wait", target: aborted, timeout: 10 });
-	await notification(root.session, new RegExp(`^<program-result id="${aborted}" status="stopped">`));
+	await notification(root.session, new RegExp(`^<program-result id="${aborted}" status="cancelled">`));
 	await root.close();
 });
 
@@ -407,12 +408,12 @@ test("a caller going offline stops its Programs, and is told of them in one writ
 	await root.close();
 	const reopened = await startRoot(root.cwd, file);
 	assert.equal(await reopened.text({ action: "wait", target: ids[0], timeout: 10 }), "Nothing to wait for.");
-	assert.match(await reopened.text({ action: "list" }), new RegExp(`^${ids[1]}  stopped\n${ids[0]}  stopped$`));
-	assert.match(programResult(reopened, ids[0]), /the caller went offline/);
+	assert.match(await reopened.text({ action: "list" }), new RegExp(`^${ids[1]}  failed\n${ids[0]}  failed$`));
+	assert.match(programResult(reopened, ids[0]), /Interrupted because you went offline\./);
 	const offline = "Interrupted because you went offline.";
 	const [reported, ...others] = notificationsOf(reopened.session);
 	assert.equal(others.length, 0);
-	assert.equal(textOf(reported.content), ids.map((id) => `<program-result id="${id}" status="stopped">\n${offline}\n</program-result>`).join("\n\n"));
+	assert.equal(textOf(reported.content), ids.map((id) => `<program-result id="${id}" status="failed">\n${offline}\n</program-result>`).join("\n\n"));
 	assert.equal(reported.details.delivery, "write");
 	assert.equal(reopened.session.isStreaming, false);
 	await reopened.close();
@@ -432,7 +433,7 @@ test("a timed-out Program whose notification a wait held keeps its timeout resul
 	const timedOut = idOf(await root.text({ action: "run", background: true, code: loop, timeout: 0.5 }));
 	const owner = globalThis[Symbol.for("pi-agents:runtime")].nodes.get(root.session.sessionManager.getSessionId());
 	const waiting = root.text({ action: "wait", target: [timedOut, running], timeout: 10 }).catch(() => {});
-	await until(() => owner.programs.list().some((record) => record.id.startsWith(timedOut) && record.state === "stopped"), "timed out");
+	await until(() => owner.programs.list().some((record) => record.id.startsWith(timedOut) && record.state === "failed"), "timed out");
 	assert.equal(notificationsOf(root.session).length, 0);
 	const file = root.sessionManager.getSessionFile();
 	await root.close();
@@ -440,8 +441,8 @@ test("a timed-out Program whose notification a wait held keeps its timeout resul
 	const reopened = await startRoot(root.cwd, file);
 	const [reported] = notificationsOf(reopened.session);
 	const content = textOf(reported.content);
-	assert.match(content, new RegExp(`<program-result id="${timedOut}" status="stopped">\\nScript failed[\\s\\S]*?timed out[\\s\\S]*?</program-result>`));
-	assert.match(content, new RegExp(`<program-result id="${running}" status="stopped">\\nInterrupted because you went offline\\.\\n</program-result>`));
+	assert.match(content, new RegExp(`<program-result id="${timedOut}" status="failed">\\nScript failed[\\s\\S]*?timed out[\\s\\S]*?</program-result>`));
+	assert.match(content, new RegExp(`<program-result id="${running}" status="failed">\\nInterrupted because you went offline\\.\\n</program-result>`));
 	await reopened.close();
 });
 
@@ -459,7 +460,7 @@ test("a timed-out Program still cleaning up during shutdown keeps its timeout re
 	await closing;
 	const reopened = await startRoot(root.cwd, file);
 	const [reported] = notificationsOf(reopened.session);
-	assert.match(textOf(reported.content), new RegExp(`<program-result id="${timedOut}" status="stopped">\\nScript failed[\\s\\S]*?timed out[\\s\\S]*?</program-result>`));
+	assert.match(textOf(reported.content), new RegExp(`<program-result id="${timedOut}" status="failed">\\nScript failed[\\s\\S]*?timed out[\\s\\S]*?</program-result>`));
 	await reopened.close();
 });
 
@@ -507,7 +508,7 @@ test("an aborted Agent is not woken when its own Agent ends", async () => {
 	await root.call({ action: "spawn", name: "a", message: `calls:${JSON.stringify(calls)}` }, "agent");
 	const states = async () => Object.fromEntries((await root.call({ action: "list" }, "agent")).details.agents.map((agent) => [agent.name, agent.state]));
 	await until(async () => (await states()).a === "waiting", "a waits for b");
-	await root.text({ action: "abort", target: "a" }, "agent");
+	await root.text({ action: "interrupt", target: "a" }, "agent");
 	root.state.hold.open();
 	await until(async () => (await states()).b === "idle", "b ends");
 	await new Promise((resolve) => setTimeout(resolve, 500));
@@ -624,7 +625,7 @@ test("an owned Agent is waiting while its wait blocks on its own Agent, and list
 	assert.match(await root.text({ action: "list", query: "" }, "agent"), /outer \(\S+\)  waiting .*\n  \S+ \S+  agent\(action="wait", target="inner", timeout=60\)\n/);
 	assert.equal(activity("inner"), "hold");
 	root.state.hold.open();
-	assert.equal(await root.text({ action: "wait", target: "outer", timeout: 10 }, "agent"), "Wait completed.");
+	assert.equal(await root.text({ action: "wait", target: "outer", timeout: 10 }, "agent"), "All awaited Agents have ended.");
 	// The inner Agent's notification follows the outer one's wait in the same turn, which answers it.
 	await notification(root.session, /^<agent-result name="outer" [^>]*>\nanswer:answer:hold\n<\/agent-result>$/);
 	assert.equal(state("outer"), "idle");
@@ -632,14 +633,14 @@ test("an owned Agent is waiting while its wait blocks on its own Agent, and list
 	await root.close();
 });
 
-test("a root is running while an Agent in its tree has live work", async () => {
+test("a root whose turn ended is waiting while an Agent in its tree has live work", async () => {
 	const root = await startRoot(undefined, undefined, {}, {}, [fileURLToPath(new URL("./fixtures/tree-extension.ts", import.meta.url))]);
 	const { nodes, treeEntries } = globalThis.piAgentsTree;
 	const self = nodes.get(root.session.sessionManager.getSessionId());
 	const rootState = () => treeEntries(self.scopeId)[0].state;
 	await root.text({ action: "spawn", name: "inner", message: "hold" }, "agent");
 	assert.equal(self.busy(), false);
-	assert.equal(rootState(), "running");
+	assert.equal(rootState(), "waiting");
 	root.state.hold.open();
 	await root.text({ action: "wait", target: "inner", timeout: 10 }, "agent");
 	await until(() => rootState() === "idle", "root idle");
@@ -791,7 +792,7 @@ test("a foreground run with an already-aborted signal aborts without running the
 	ac.abort(new Error("already aborted"));
 	const result = await tool.execute("pre-aborted", { action: "run", code: "store('ran', true); return 'ok'" }, ac.signal, undefined, root.session.extensionRunner.createToolContext("pre-aborted", ac.signal));
 	assert.equal(result.isError, true);
-	assert.match(textOf(result.content), /aborted/i);
+	assert.match(textOf(result.content), /\nCancelled by the user\.\n/);
 	assert.match(await root.text({ action: "run", code: "return load('ran') ?? null" }), /null$/);
 	await root.close();
 });
@@ -829,8 +830,8 @@ test("stop called while a completed background Program is cleaning up reports al
 		const stopped = await root.call({ action: "stop", target: id });
 		assert.equal(stopped.details.stopped, false);
 		assert.match(textOf(stopped.content), /has already ended\.$/);
-		assert.equal(record.state, "completed");
-		const notice = await notification(root.session, new RegExp(`^<program-result id="${id}" status="completed">`));
+		assert.equal(record.state, "succeeded");
+		const notice = await notification(root.session, new RegExp(`^<program-result id="${id}" status="succeeded">`));
 		assert.match(textOf(notice.content), /finished/);
 	} finally {
 		Object.assign(hooks, { holdMs: 0, ignoreAbort: false });

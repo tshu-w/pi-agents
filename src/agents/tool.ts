@@ -47,10 +47,10 @@ export function registerAgentTool(
 			return renderToolCall("agent", args, theme, context.lastComponent);
 		},
 		renderResult: (result, options, theme, context) => renderTextResult(result, options, theme, context),
-		description: `Create, message, and coordinate Agents. \`spawn\` creates an Agent and sends its first input; \`send\` sends an input or a write to a visible Agent; \`wait\` waits for owned Agents to finish; \`list\` finds visible Agents; \`abort\` stops an owned Agent's current turn and queued inputs while keeping it available. An Agent is owned by its spawner unless spawned with \`disown\`. When an owned Agent finishes an input, its owner receives a notification with the result; the Agent goes offline when its owner does. A disowned Agent is an independent root Agent that replies to its spawner with \`send\`. Owned Agents under the same root share \`${maxConcurrent}\` execution slots and a limit of \`${maxOutstanding}\` inputs that have not ended. Inputs that start a new turn queue when all slots are busy; new inputs are rejected at the input limit.`,
+		description: `Create, message, and coordinate Agents. \`spawn\` creates an Agent and sends its first input; \`send\` sends an input or a write to a visible Agent; \`wait\` waits for owned Agents to finish; \`list\` finds visible Agents; \`interrupt\` stops an owned Agent's current turn and queued inputs while keeping it available. An Agent is owned by its spawner unless spawned with \`disown\`. When an owned Agent finishes an input, its owner receives a notification with the result; the Agent goes offline when its owner does. A disowned Agent is an independent root Agent that replies to its spawner with \`send\`. Owned Agents under the same root share \`${maxConcurrent}\` execution slots and a limit of \`${maxOutstanding}\` inputs that have not ended. Inputs that start a new turn queue when all slots are busy; new inputs are rejected at the input limit.`,
 		promptSnippet: "Create, message, and coordinate Agents",
 		parameters: Type.Object({
-			action: StringEnum(["spawn", "send", "wait", "list", "abort"] as const, { description: "Operation and applicable parameters: `spawn(name, message, cwd?, context?, model?, thinkingLevel?, disown?)`, `send(target, message, deliverAs?)`, `wait(target?, timeout?)`, `list(query?, state?, limit?, offset?)`, or `abort(target)`." }),
+			action: StringEnum(["spawn", "send", "wait", "list", "interrupt"] as const, { description: "Operation and applicable parameters: `spawn(name, message, cwd?, context?, model?, thinkingLevel?, disown?)`, `send(target, message, deliverAs?)`, `wait(target?, timeout?)`, `list(query?, state?, limit?, offset?)`, or `interrupt(target)`." }),
 			name: Type.Optional(Type.String({ description: "Name of the new Agent for `spawn`; unique among the caller's Agents." })),
 			message: Type.Optional(Type.String({ description: "Non-empty text for `spawn` or `send`." })),
 			cwd: Type.Optional(Type.String({ description: "Working directory for `spawn` (default: the caller's current working directory)." })),
@@ -58,11 +58,11 @@ export function registerAgentTool(
 			model: Type.Optional(Type.String({ description: "Model for `spawn` as provider/modelId (default: the caller's model)." })),
 			thinkingLevel: Type.Optional(StringEnum(THINKING_LEVELS, { description: "Thinking level for `spawn`: off, minimal, low, medium, high, xhigh, or max (default: the caller's level)." })),
 			disown: Type.Optional(Type.Boolean({ description: "For `spawn`, start a root Agent the caller does not own (default: false)." })),
-			target: Type.Optional(Type.Union([Type.String(), Type.Array(Type.String())], { description: "Agent ID, name, or unique ID prefix for `send`, `wait`, or `abort`. `wait` and `send` with `deliverAs='write'` also accept an array. When omitted for `wait`, selects all owned Agents with pending inputs." })),
+			target: Type.Optional(Type.Union([Type.String(), Type.Array(Type.String())], { description: "Agent ID, name, or unique ID prefix for `send`, `wait`, or `interrupt`. `wait` and `send` with `deliverAs='write'` also accept an array. When omitted for `wait`, selects all owned Agents with pending inputs." })),
 			deliverAs: Type.Optional(StringEnum(["followUp", "steer", "write"] as const, { description: "Delivery for `send` (default: followUp). followUp waits until the recipient's current turn ends; steer delivers after its current tool calls, before the next model call; write delivers like steer but does not wake an idle recipient and has no result, for notes the recipient need not act on." })),
-			timeout: Type.Optional(Type.Number({ minimum: 10, maximum: 3600, description: "Maximum seconds for `wait` (default: 300, min: 10, max: 3600). Timeout does not abort Agents." })),
+			timeout: Type.Optional(Type.Number({ minimum: 10, maximum: 3600, description: "Maximum seconds for `wait` (default: 300, min: 10, max: 3600). Timeout does not interrupt Agents." })),
 			query: Type.Optional(Type.String({ description: "Search query for `list`, matching ID, name, cwd, summaries, and user messages. Case-insensitive; spaces mean AND; `|` means OR." })),
-			state: Type.Optional(StringEnum(["running", "waiting", "queued", "idle"] as const, { description: "State for `list`: running, waiting, queued, or idle." })),
+			state: Type.Optional(StringEnum(["running", "waiting", "queued", "idle"] as const, { description: "State for `list`: running (processing an input), waiting (turn ended; resumes when its background work returns), queued (input awaiting a slot), or idle (nothing pending)." })),
 			limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 200, description: "Maximum Agents returned by `list` (default: 20, max: 200)." })),
 			offset: Type.Optional(Type.Integer({ minimum: 0, description: "Number of Agents to skip for `list` (default: 0)." })),
 		}),
@@ -134,7 +134,7 @@ export function registerAgentTool(
 					onUpdate?.({ content: [], details: undefined });
 					const session = agentSession(current.sessionManager);
 					const { end, pending } = await agents.wait(selected, params.timeout ?? 300, signal, () => steerQueued(session?.agent));
-					const text = waitText(end, `Still pending: ${pending.map((agent) => label(agent, ids())).join(", ")}`);
+					const text = waitText(end, "Agents", `Still running: ${pending.map((agent) => label(agent, ids())).join(", ")}`);
 					return {
 						content: [{ type: "text", text }],
 						details: { pending: pending.map(({ id, name }) => ({ id, name })), ...(end === "timedOut" && { timedOut: true }), ...(end === "interrupted" && { interrupted: true }) },
@@ -163,14 +163,14 @@ export function registerAgentTool(
 					const text = boundText(lines.join("\n"), "pi-agents-list");
 					return { content: [{ type: "text", text: text.text }], details: { total: items.length, agents, ...text.details } };
 				}
-				case "abort": {
-					rejectFields(params, "abort", ["name", "message", "cwd", "context", "model", "thinkingLevel", "deliverAs", "timeout", "query", "state", "limit", "offset", "disown"]);
-					if (targets?.length !== 1) throw new Error("abort requires one target");
+				case "interrupt": {
+					rejectFields(params, "interrupt", ["name", "message", "cwd", "context", "model", "thinkingLevel", "deliverAs", "timeout", "query", "state", "limit", "offset", "disown"]);
+					if (targets?.length !== 1) throw new Error("interrupt requires one target");
 					const agent = agents.ownedTarget(targets[0]!);
-					const aborted = await agents.abort(agent, { silent: true });
+					const interrupted = await agents.abort(agent, { silent: true });
 					return {
-						content: [{ type: "text", text: `Agent ${label(agent.record, ids())} ${aborted ? "aborted" : "has no turn or queued inputs"}.` }],
-						details: { id: agent.record.id, aborted },
+						content: [{ type: "text", text: `Agent ${label(agent.record, ids())} ${interrupted ? "interrupted" : "has no turn or queued inputs"}.` }],
+						details: { id: agent.record.id, interrupted },
 					};
 				}
 			}

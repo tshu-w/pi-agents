@@ -312,8 +312,9 @@ class AgentViewer implements Component, Focusable {
 
 	private syncStatus(conversation: Conversation | undefined): void {
 		this.editor.borderColor = this.theme.getThinkingBorderColor((conversation?.thinkingLevel ?? "off") as never);
-		const state = this.owner.agents.counts(this.entry.id)?.state;
-		const text = state === "running" || state === "waiting" ? "Working" : "";
+		// Not an Agent waiting, after its turn, for its background work.
+		const counts = this.owner.agents.counts(this.entry.id);
+		const text = counts?.state === "running" || (counts?.state === "waiting" && counts.since !== undefined) ? "Working" : "";
 		if (text === this.status) return;
 		this.status = text;
 		this.indicator?.dispose();

@@ -7,7 +7,7 @@ import * as path from "node:path";
 import { Type } from "typebox";
 import { steerQueued, SUBMIT_RESULT_TOOL_NAME, type Limits } from "../agents/agents.ts";
 import { deferred, settlesBy, waitText } from "../agents/wait.ts";
-import { nodes, trackTreeWork, treeChanged, type AgentNode } from "../agents/registry.ts";
+import { CANCELLED_BY_USER, nodes, OFFLINE_RESULT, trackTreeWork, treeChanged, type AgentNode } from "../agents/registry.ts";
 import { rejectFields } from "../params.ts";
 import { agentSession, lane } from "../roots/rpc-patches.ts";
 import { setTimeout as delay } from "node:timers/promises";
@@ -63,16 +63,16 @@ interface SendOptions {
   deliverAs?: "followUp" | "steer" | "write";
   /** \`followUp\` only. The Agent must submit a value matching it. */
   schema?: JsonSchema;
-  /** \`followUp\` only. Seconds before the input is aborted. Default: none. */
+  /** \`followUp\` only. Seconds before the input fails. Default: none. */
   timeout?: number;
 }
 interface AgentHandle {
   readonly id: string;
   readonly name: string;
-  /** Resolves with the answer, or with the submitted value when \`schema\` is set; a write resolves with undefined once accepted. Throws if the input fails, is aborted, or times out. */
+  /** Resolves with the answer, or with the submitted value when \`schema\` is set; a write resolves with undefined once accepted. Throws if the input fails, is cancelled, or times out. */
   send(message: string, options?: SendOptions): Promise<unknown>;
-  /** Aborts the Agent's current turn and queued inputs; the Agent stays usable. */
-  abort(): Promise<void>;
+  /** Interrupts the Agent's current turn and queued inputs; the Agent stays usable. */
+  interrupt(): Promise<void>;
 }
 
 /** Creates an idle Agent that belongs to the Program. */
@@ -192,7 +192,7 @@ export function registerProgramTools(
 					const running = runProgram(id, self, toolCallId, code, controller.signal, current, {
 						timeout: params.timeout,
 						detached: () => moved,
-						abort: () => controller.abort(new Error("Program stopped")),
+						abort: () => controller.abort(new Error(CANCELLED_BY_USER)),
 						onUpdate: (result) => {
 							partial = result;
 							update?.(result);
@@ -234,7 +234,7 @@ export function registerProgramTools(
 					const session = agentSession(current.sessionManager);
 					const waitFor = () => programs.wait(selected, timeout, signal, () => steerQueued(session?.agent));
 					const { end, running } = programs.running(selected) ? await self.agents.whileSuspended(waitFor, signal, true) : await waitFor();
-					const text = waitText(end, `Still running: ${running.map((record) => programs.label(record)).join(", ")}`);
+					const text = waitText(end, "Programs", `Still running: ${running.map((record) => programs.label(record)).join(", ")}`);
 					return {
 						content: [{ type: "text", text }],
 						details: { running: running.map((record) => record.id), ...(end === "timedOut" && { timedOut: true }), ...(end === "interrupted" && { interrupted: true }) },
@@ -285,7 +285,7 @@ export function registerProgramTools(
 		}
 		const controller = new AbortController();
 		// Pi's Esc cancels running `!` commands while no reply is streaming; it stops the Program likewise.
-		const stop = { abort: () => controller.abort(new Error("Program stopped")) };
+		const stop = { abort: () => controller.abort(new Error(CANCELLED_BY_USER)) };
 		session._bashAbortControllers.add(stop);
 		let closing = false;
 		let abandoned = false;
@@ -293,7 +293,7 @@ export function registerProgramTools(
 		const command = {
 			abort: () => {
 				closing = true;
-				controller.abort(new Error("the caller went offline"));
+				controller.abort(new Error(OFFLINE_RESULT));
 			},
 			done: done.promise,
 			abandoned: () => abandoned,

@@ -44,21 +44,21 @@ When the user of a root Agent clears its queued messages, messages from other Ag
 
 `list` returns visible Agents with their ID, name, state, model, working directory, and a preview: an idle Agent's latest answer; otherwise its latest tool call or text, or the last user message or input it received if that is newer.
 
-### 2.5 abort
+### 2.5 interrupt
 
-`abort` stops an owned Agent's current turn and withdraws its queued inputs. The Agent stays available.
+`interrupt` stops an owned Agent's current turn and withdraws its queued inputs. The Agent stays available.
 
 ## 3. Lifecycle
 
-An Agent is `running` while a turn is in progress, `waiting` while its turn waits in `wait` (§4), `queued` while its next turn waits for a slot (§4), and `idle` otherwise. An Agent goes offline when its runtime unloads it; it stays `idle`.
+An Agent is `running` while a turn is in progress, `waiting` while its turn waits in `wait` (§4) or, after its turn ended, while its background work goes on: Agents it owns that are not `idle`, and its background Programs, whose results wake it. It is `queued` while its next turn waits for a slot (§4), and `idle` otherwise. An Agent goes offline when its runtime unloads it; it stays `idle`.
 
 `send` returns once the recipient's runtime accepts the message, waking it if needed. Acceptance does not mean the recipient has handled it (§9).
 
 An input to an offline Agent wakes it; a write to one is rejected.
 
-Owned Agents run independently of their owner's turns. When an owner goes offline, its owned Agents go offline too, from the bottom of the tree up, and their unfinished inputs end as `aborted`, as do inputs unfinished when a process exits. They return as `idle` when their owner is loaded again.
+Owned Agents run independently of their owner's turns. When an owner goes offline, its owned Agents go offline too, from the bottom of the tree up, and their unfinished inputs end as `failed`, as do inputs unfinished when a process exits. They return as `idle` when their owner is loaded again.
 
-On abort or when going offline, work that has not stopped within a timeout is abandoned and no longer counts as live work. It may keep running until the process exits, and the runtime reports the timeout.
+On an interrupt or when going offline, work that has not stopped within a timeout is abandoned and no longer counts as live work. It may keep running until the process exits, and the runtime reports the timeout.
 
 A root Agent is `running` while it has a turn in progress or pending messages, or while its tree has live work (§7 Task panel); otherwise it is `idle`.
 
@@ -74,9 +74,9 @@ An input is outstanding from acceptance until its turn ends or it is withdrawn. 
 
 ## 5. Results and notifications
 
-An input sent to an owned Agent ends as `completed` when its turn answers it, `failed` when its turn fails, or `aborted` when it is aborted or withdrawn. Its result is the answer or the error. Only inputs from the owner have results; the recipient can reply to other senders with `send`.
+An input sent to an owned Agent ends as `completed` when its turn answers it, `failed` when its turn fails, times out, or ends because its owner went offline, or `cancelled` when the user or the owner interrupts it or it is withdrawn. Its result is the answer or the error; an interrupted turn's partial answer is followed by `Cancelled by the user.` or `Cancelled by its owner.` Only inputs from the owner have results; the recipient can reply to other senders with `send`.
 
-When an input ends, its owner receives a notification carrying the result, unless the owner aborted it or is going offline. Inputs that a turn ends with the same outcome and result share one notification. The notification is an input delivered as `steer` (a write after the owner's turn is stopped, §2.2).
+When an input ends, its owner receives a notification carrying the result, unless the owner interrupted it or is going offline. Inputs that a turn ends with the same outcome and result share one notification. The notification is an input delivered as `steer` (a write after the owner's turn is stopped, §2.2).
 
 Inputs that ended because their owner went offline are reported in one notification when the owner is loaded again, delivered as a write.
 
@@ -90,7 +90,7 @@ A recipient sees each message with its sender's name and ID.
 
 #### `description`
 
-Create, message, and coordinate Agents. `spawn` creates an Agent and sends its first input; `send` sends an input or a write to a visible Agent; `wait` waits for owned Agents to finish; `list` finds visible Agents; `abort` stops an owned Agent's current turn and queued inputs while keeping it available. An Agent is owned by its spawner unless spawned with `disown`. When an owned Agent finishes an input, its owner receives a notification with the result; the Agent goes offline when its owner does. A disowned Agent is an independent root Agent that replies to its spawner with `send`. Owned Agents under the same root share `${maxConcurrent}` execution slots and a limit of `${maxOutstanding}` inputs that have not ended. Inputs that start a new turn queue when all slots are busy; new inputs are rejected at the input limit.
+Create, message, and coordinate Agents. `spawn` creates an Agent and sends its first input; `send` sends an input or a write to a visible Agent; `wait` waits for owned Agents to finish; `list` finds visible Agents; `interrupt` stops an owned Agent's current turn and queued inputs while keeping it available. An Agent is owned by its spawner unless spawned with `disown`. When an owned Agent finishes an input, its owner receives a notification with the result; the Agent goes offline when its owner does. A disowned Agent is an independent root Agent that replies to its spawner with `send`. Owned Agents under the same root share `${maxConcurrent}` execution slots and a limit of `${maxOutstanding}` inputs that have not ended. Inputs that start a new turn queue when all slots are busy; new inputs are rejected at the input limit.
 
 #### `promptSnippet`
 
@@ -98,7 +98,7 @@ Create, message, and coordinate Agents
 
 #### `parameters`
 
-- `action`: Operation and applicable parameters: `spawn(name, message, cwd?, context?, model?, thinkingLevel?, disown?)`, `send(target, message, deliverAs?)`, `wait(target?, timeout?)`, `list(query?, state?, limit?, offset?)`, or `abort(target)`.
+- `action`: Operation and applicable parameters: `spawn(name, message, cwd?, context?, model?, thinkingLevel?, disown?)`, `send(target, message, deliverAs?)`, `wait(target?, timeout?)`, `list(query?, state?, limit?, offset?)`, or `interrupt(target)`.
 - `name`: Name of the new Agent for `spawn`; unique among the caller's Agents.
 - `message`: Non-empty text for `spawn` or `send`.
 - `cwd`: Working directory for `spawn` (default: the caller's current working directory).
@@ -106,11 +106,11 @@ Create, message, and coordinate Agents
 - `model`: Model for `spawn` as provider/modelId (default: the caller's model).
 - `thinkingLevel`: Thinking level for `spawn`: off, minimal, low, medium, high, xhigh, or max (default: the caller's level).
 - `disown`: For `spawn`, start a root Agent the caller does not own (default: false).
-- `target`: Agent ID, name, or unique ID prefix for `send`, `wait`, or `abort`. `wait` and `send` with `deliverAs='write'` also accept an array. When omitted for `wait`, selects all owned Agents with pending inputs.
+- `target`: Agent ID, name, or unique ID prefix for `send`, `wait`, or `interrupt`. `wait` and `send` with `deliverAs='write'` also accept an array. When omitted for `wait`, selects all owned Agents with pending inputs.
 - `deliverAs`: Delivery for `send` (default: followUp). followUp waits until the recipient's current turn ends; steer delivers after its current tool calls, before the next model call; write delivers like steer but does not wake an idle recipient and has no result, for notes the recipient need not act on.
-- `timeout`: Maximum seconds for `wait` (default: 300, min: 10, max: 3600). Timeout does not abort Agents.
+- `timeout`: Maximum seconds for `wait` (default: 300, min: 10, max: 3600). Timeout does not interrupt Agents.
 - `query`: Search query for `list`, matching ID, name, cwd, summaries, and user messages. Case-insensitive; spaces mean AND; `|` means OR.
-- `state`: State for `list`: running, waiting, queued, or idle.
+- `state`: State for `list`: running (processing an input), waiting (turn ended; resumes when its background work returns), queued (input awaiting a slot), or idle (nothing pending).
 - `limit`: Maximum Agents returned by `list` (default: 20, max: 200).
 - `offset`: Number of Agents to skip for `list` (default: 0).
 
@@ -152,9 +152,9 @@ write:           { ids }
 `wait` returns how it ended; results arrive as notifications:
 
 ```text
-Wait completed.
-Wait timed out. Still pending: <name> (<id>), ...
-Wait interrupted by a new message. Still pending: <name> (<id>), ...
+All awaited Agents have ended.
+Wait timed out. Still running: <name> (<id>), ...
+Wait interrupted by a new message. Still running: <name> (<id>), ...
 ```
 
 When none of the selected Agents has pending inputs:
@@ -196,17 +196,17 @@ Details:
 
 `agents` is the current page; `total` counts all matches. `state` is the Agent's current state (§3).
 
-`abort`:
+`interrupt`:
 
 ```text
-Agent <name> (<id>) aborted.
+Agent <name> (<id>) interrupted.
 Agent <name> (<id>) has no turn or queued inputs.
 ```
 
 Details:
 
 ```text
-{ id, aborted }
+{ id, interrupted }
 ```
 
 For unnamed root Agents, show the ID without a name or parentheses.
@@ -232,14 +232,14 @@ Name "<name>" is already used by <id>.
 ```
 
 ```text
-Input rejected: <N> inputs have not ended. Wait for results or abort an Agent.
+Input rejected: <N> inputs have not ended. Wait for results or interrupt an Agent.
 ```
 
 ```text
 <name> (<id>) is not owned by the caller.
 ```
 
-When an aborted turn does not stop within the timeout (§3), `abort` fails with the following; only restarting Pi stops it.
+When an interrupted turn does not stop within the timeout (§3), `interrupt` fails with the following; only restarting Pi stops it.
 
 ```text
 Agent <name> (<id>) did not stop within the timeout and may still be running.

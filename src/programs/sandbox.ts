@@ -19,7 +19,7 @@ export interface SendOptions {
 export interface ProgramAgentHost {
 	create(id: string, name: string, options: AgentOptions): Promise<void>;
 	send(id: string, message: string, options: SendOptions): Promise<unknown>;
-	abort(id: string): Promise<void>;
+	interrupt(id: string): Promise<void>;
 }
 
 // One line, so line numbers in errors match the script as written. The ID is
@@ -35,7 +35,7 @@ function agentPrefix(): string {
 	const head = bytes.readUInt32BE(0);
 	const rest = `${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 	return [
-		"const agent = ((create, send, abort) => {",
+		"const agent = ((create, send, interrupt) => {",
 		"const names = new Set(); let count = 0; let serial = 0;",
 		`const newId = () => \`\${((${head} + ++serial * 2654435761) % 2 ** 32).toString(16).padStart(8, '0')}-${rest}\`;`,
 		"return (options = {}) => {",
@@ -44,9 +44,9 @@ function agentPrefix(): string {
 		"names.add(name);",
 		"const id = newId();",
 		"create(id, name, options).catch(() => {});",
-		"return Object.freeze({ id, name, send: (message, sendOptions) => send(id, message, sendOptions), abort: () => abort(id) });",
+		"return Object.freeze({ id, name, send: (message, sendOptions) => send(id, message, sendOptions), interrupt: () => interrupt(id) });",
 		"};",
-		"})(__agent.create, __agent.send, __agent.abort);",
+		"})(__agent.create, __agent.send, __agent.interrupt);",
 	].join(" ");
 }
 
@@ -88,12 +88,12 @@ export function agentGlobals(host: ProgramAgentHost, track: CallTracker): Codemo
 			},
 		},
 		{
-			name: "__agent.abort",
+			name: "__agent.interrupt",
 			spread: true,
 			execute: async (args) => {
 				const [id] = args as [string];
 				await ready(id);
-				await host.abort(id);
+				await host.interrupt(id);
 			},
 		},
 	];

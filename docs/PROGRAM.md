@@ -12,13 +12,15 @@ A Program runs in the **foreground** or the **background**. In the foreground, t
 
 A Program is shown by its short ID: the shortest prefix of its ID, at least 8 characters, that none of the caller's other Programs' IDs starts with. A target is an ID or a unique ID prefix.
 
-Agents created with `agent()` belong to the Program. The Program receives their results from `send()` without `wait` or notifications, and only the Program can abort them. Each of these Agents and the Agents under it see only one another, and no other Agent sees them. The user sees them in the task panel and `/tasks`, and can message or interrupt them in the viewer; interrupting an input makes its `send()` throw. When the Program ends, their unfinished inputs end as `aborted`, and the Agents go offline permanently from the bottom up.
+Agents created with `agent()` belong to the Program. The Program receives their results from `send()` without `wait` or notifications, and only the Program can interrupt them. Each of these Agents and the Agents under it see only one another, and no other Agent sees them. The user sees them in the task panel and `/tasks`, and can message or interrupt them in the viewer; interrupting an input makes its `send()` throw. When the Program ends, their unfinished inputs end as `failed`, and the Agents go offline permanently from the bottom up.
 
 A Program is `running` until it ends in one of three ways:
 
-- `completed`: it returned.
-- `failed`: it threw an error.
-- `stopped`: it was stopped or timed out.
+- `succeeded`: it returned.
+- `failed`: it threw an error, timed out, or its caller went offline.
+- `cancelled`: its caller stopped it, or the user did with Esc.
+
+A cancelled Program's result ends with `Cancelled by its owner.` or `Cancelled by the user.` in place of codemode's `Script aborted:` line; one stopped because its caller went offline ends with `Interrupted because you went offline.`
 
 ## 2. Operations
 
@@ -33,21 +35,21 @@ When a background Program ends, the caller gets a notification with the result, 
 
 `tools` holds the caller's tools, except `program`; which tools the caller can use is checked at each call. If a Program fails or is stopped, the error or stop reason follows its output. Its `store()` writes are kept only if it completes.
 
-A Program also creates idle Agents with `agent()`, typed in the Agent API (§6). Options work like `agent` `spawn`; an omitted name is generated, unique within the Program. `send()` sends a message and returns its result. `abort()` works like `agent` `abort`. The Agent gets its tools as if the caller had spawned it.
+A Program also creates idle Agents with `agent()`, typed in the Agent API (§6). Options work like `agent` `spawn`; an omitted name is generated, unique within the Program. `send()` sends a message and returns its result. `interrupt()` works like `agent` `interrupt`. The Agent gets its tools as if the caller had spawned it.
 
-A result is the Agent's answer. If the input fails or is aborted, the result throws an Error. A write returns `undefined` once accepted.
+A result is the Agent's answer. If the input fails or is cancelled, the result throws an Error. A write returns `undefined` once accepted.
 
 With `schema`, the Agent must call `submit_result` with a value that matches the schema, and the result is that value. If it does not, even after one reminder, the input fails.
 
-With `timeout`, an input that has not ended within that many seconds of `send()`, including time queued for a slot, is aborted; the Agent's queued inputs are unaffected. The result throws a timeout Error.
+With `timeout`, an input that has not ended within that many seconds of `send()`, including time queued for a slot, is stopped and fails; the Agent's queued inputs are unaffected. The result throws a timeout Error, and the call shows as `error`.
 
 `send()` throws if `schema` or `timeout` is used without `followUp`.
 
 ## 4. Lifecycle
 
-When a Program ends, it cancels its unfinished tool calls and aborts its Agents' unfinished inputs, and waits for its Agents to go offline. It returns its result after cleanup. Work not stopped within the cleanup timeout is abandoned and may keep running; the Program's result and `stop` report it as an error, and the Program's state is unchanged.
+When a Program ends, it cancels its unfinished tool calls and ends its Agents' unfinished inputs as `failed`, and waits for its Agents to go offline. It returns its result after cleanup. Work not stopped within the cleanup timeout is abandoned and may keep running; the Program's result and `stop` report it as an error, and the Program's state is unchanged.
 
-When the caller goes offline or its process exits, its running Programs stop as if the caller stopped them. They are reported in one notification delivered as a write when the caller is loaded again. Programs that ended before shutdown with their notification held by `wait` keep their original result in that report.
+When the caller goes offline or its process exits, its running Programs stop and fail. They are reported in one notification delivered as a write when the caller is loaded again. Programs that ended before shutdown with their notification held by `wait` keep their original result in that report.
 
 ## 5. Limits
 
@@ -89,16 +91,16 @@ interface SendOptions {
   deliverAs?: "followUp" | "steer" | "write";
   /** `followUp` only. The Agent must submit a value matching it. */
   schema?: JsonSchema;
-  /** `followUp` only. Seconds before the input is aborted. Default: none. */
+  /** `followUp` only. Seconds before the input fails. Default: none. */
   timeout?: number;
 }
 interface AgentHandle {
   readonly id: string;
   readonly name: string;
-  /** Resolves with the answer, or with the submitted value when `schema` is set; a write resolves with undefined once accepted. Throws if the input fails, is aborted, or times out. */
+  /** Resolves with the answer, or with the submitted value when `schema` is set; a write resolves with undefined once accepted. Throws if the input fails, is cancelled, or times out. */
   send(message: string, options?: SendOptions): Promise<unknown>;
-  /** Aborts the Agent's current turn and queued inputs; the Agent stays usable. */
-  abort(): Promise<void>;
+  /** Interrupts the Agent's current turn and queued inputs; the Agent stays usable. */
+  interrupt(): Promise<void>;
 }
 
 /** Creates an idle Agent that belongs to the Program. */
@@ -125,7 +127,7 @@ Run JavaScript that composes tool calls and Agents
 
 In these formats, `<id>` is the Program's short ID.
 
-`run` in the foreground returns the Program result, as an error if the Program failed or was stopped. A Program result lists its `send()` calls with its tool calls, and names the calls still running when the script returned, which were cancelled.
+`run` in the foreground returns the Program result, as an error if the Program failed or was cancelled. A Program result lists its `send()` calls with its tool calls, and names the calls still running when the script returned, which were cancelled.
 
 `run` in the background:
 
@@ -142,7 +144,7 @@ Program <id> moved to the background.
 `wait` returns as `agent` `wait` does ([SPEC.md §6](SPEC.md#results)), naming the Programs still running:
 
 ```text
-Wait completed.
+All awaited Programs have ended.
 Wait timed out. Still running: <id>, ...
 Wait interrupted by a new message. Still running: <id>, ...
 Nothing to wait for.
