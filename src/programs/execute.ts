@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { CodemodeResult, CodemodeTool } from "@earendil-works/pi-codemode";
 import type { AgentToolResult, AgentToolUpdateCallback, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
+import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { loadCodemode, loadPiCodemode, loadPiWorkerSource } from "./codemode.ts";
 import type { DetachedCallOptions } from "./pi-patches.ts";
 import { CANCELLED_BY_OWNER, CANCELLED_BY_USER, OFFLINE_RESULT } from "../agents/registry.ts";
@@ -49,6 +50,38 @@ function appendNote(content: AgentToolResult<unknown>["content"], note: string):
 	else content.push({ type: "text", text: note });
 }
 
+type Usage = NonNullable<AssistantMessage["usage"]>;
+
+/** What one model's calls of a Program's `models.*` used, as `pi.appendUsage()` takes it. */
+export interface ModelUsage {
+	provider: string;
+	model: string;
+	usage: Usage;
+}
+
+/** Two usages as one, as Pi's usage totals add them. */
+function addUsage(a: Usage, b: Usage): Usage {
+	const sum = (key: "cacheWrite1h" | "reasoning" | "imageOutput") => a[key] !== undefined || b[key] !== undefined ? { [key]: (a[key] ?? 0) + (b[key] ?? 0) } : {};
+	return {
+		input: a.input + b.input,
+		output: a.output + b.output,
+		cacheRead: a.cacheRead + b.cacheRead,
+		cacheWrite: a.cacheWrite + b.cacheWrite,
+		...sum("cacheWrite1h"),
+		...sum("reasoning"),
+		...sum("imageOutput"),
+		totalTokens: a.totalTokens + b.totalTokens,
+		cost: {
+			input: a.cost.input + b.cost.input,
+			output: a.cost.output + b.cost.output,
+			cacheRead: a.cost.cacheRead + b.cost.cacheRead,
+			cacheWrite: a.cost.cacheWrite + b.cost.cacheWrite,
+			total: a.cost.total + b.cost.total,
+			totalFromProvider: a.cost.totalFromProvider === true && b.cost.totalFromProvider === true,
+		},
+	} as Usage;
+}
+
 export interface ProgramRunResult {
 	outcome: ProgramOutcome;
 	result: AgentToolResult<unknown> & { isError?: boolean };
@@ -70,6 +103,8 @@ export interface ProgramRunOptions {
 	 */
 	detached: () => boolean;
 	abort: () => void;
+	/** Gets its `models.*` calls' usage by model, which codemode gives its result only as one sum; also of calls that end after it. */
+	modelUsage: Map<string, ModelUsage>;
 	appendEntry(customType: string, data: unknown): void;
 	getToolNamespace(name: string): { name: string } | undefined;
 }
@@ -237,8 +272,24 @@ export async function executeProgram(
 		const detachedOptions = { ...callOptions, detachedCallerId: `${toolCallId}:${++detachedCalls}`, detachedAbort: options.abort } satisfies DetachedCallOptions;
 		return ctx.executeTool(name, args, detachedOptions as never);
 	};
+	const counted = <T extends { usage?: Usage }>(model: { provider: string; id: string }, result: T): T => {
+		if (result.usage) {
+			const key = JSON.stringify([model.provider, model.id]);
+			const known = options.modelUsage.get(key);
+			options.modelUsage.set(key, { provider: model.provider, model: model.id, usage: known ? addUsage(known.usage, result.usage) : result.usage });
+		}
+		return result;
+	};
+	const registry = ctx.modelRegistry;
 	const programCtx = Object.create(ctx, {
 		tools: { get: () => ctx.tools.filter((tool) => tool.name !== PROGRAM_TOOL_NAME) },
+		// codemode's `models.*` calls, whose usage it sums across models.
+		modelRegistry: {
+			value: Object.create(registry, {
+				classify: { value: async (model: any, context: any, options: any) => counted(model, await registry.classify(model, context, options)) },
+				generateImages: { value: async (model: any, context: any, options: any) => counted(model, await registry.generateImages(model, context, options)) },
+			}),
+		},
 		executeTool: {
 			value: (name: string, args: unknown, callOptions: { signal?: AbortSignal } = {}) => {
 				const call = executeTool(name, args, callOptions);

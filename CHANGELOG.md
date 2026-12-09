@@ -4,6 +4,7 @@
 
 ### Added
 
+- A Program's `models.*` usage in the background, moved there, or run by `/program` is recorded in its caller's Session as `program` usage, one entry per model, which the footer and `/session` count; an owned Agent passes it on to its owner as it passes on `subagent` usage. In the foreground, its tool result already carries it.
 - `agent`'s `read` returns the latest entries of a visible Agent's conversation, or with `entryId` one entry in full, also while it works.
 
 ### Changed

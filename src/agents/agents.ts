@@ -1037,7 +1037,7 @@ export class Agents {
 		}
 		session.subscribe((event) => {
 			const pi = this.pi as { appendUsage?(record: object): void };
-			if (event.type === "entry_appended" && event.entry.type === "usage" && event.entry.kind === "subagent") {
+			if (event.type === "entry_appended" && event.entry.type === "usage" && (event.entry.kind === "subagent" || event.entry.kind === "program")) {
 				const { kind, provider, model, usage } = event.entry;
 				pi.appendUsage?.({ kind, provider, model, usage });
 			}

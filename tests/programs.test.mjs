@@ -904,3 +904,48 @@ test("usage of a turn an Agent's extension runs while the Agent starts is record
 	assert.equal(recorded.length, 5);
 	assert.deepEqual(recorded, sorted(sessions.flatMap(ownUsage)));
 });
+
+/** Classifier models `t/a` and `t/b` for scripts, whose calls use 10 and 7 input and output tokens. */
+function fakeClassifiers(session) {
+	const registry = session.extensionRunner.modelRegistry;
+	const getModelOfType = registry.getModelOfType.bind(registry);
+	registry.getModelOfType = (type, provider, id) => type === "classifier" && provider === "t" ? { provider, id, name: id } : getModelOfType(type, provider, id);
+	registry.classify = async (model) => {
+		const n = model.id === "a" ? 10 : 7;
+		return { stopReason: "stop", answers: {}, usage: { input: n, output: n, cacheRead: 0, cacheWrite: 0, totalTokens: 2 * n, cost: { input: n / 1000, output: n / 1000, cacheRead: 0, cacheWrite: 0, total: n / 500 } } };
+	};
+}
+const classifyCall = (id) => `await models.classify({ provider: "t", id: "${id}" }, { state: {}, questions: { q: { type: "choice", instructions: "Which?", criteria: { yes: "Yes", no: "No" } } } });`;
+
+test("a Program's models usage counts once: in its tool result in the foreground, otherwise as program usage by model", async (t) => {
+	const root = await startRoot(undefined, undefined, {}, {}, [], "rpc");
+	t.after(root.close);
+	fakeClassifiers(root.session);
+	const code = `${classifyCall("a")}${classifyCall("a")}${classifyCall("b")}return "done"`;
+	const programUsage = () => root.sessionManager.getEntries().filter((entry) => entry.type === "usage" && entry.kind === "program");
+	const byModel = (entries) => entries.map((entry) => [entry.provider, entry.model, entry.usage.totalTokens, entry.usage.cost.total]).sort();
+	const expected = [["t", "a", 40, 0.04], ["t", "b", 14, 0.014]];
+	// In the foreground, Pi counts the tool result's usage.
+	await root.call({ action: "run", code });
+	assert.equal(root.session.messages.findLast((message) => message.role === "toolResult").usage.totalTokens, 54);
+	assert.equal(programUsage().length, 0);
+	// In the background, each model's usage is an entry of its own.
+	const id = idOf(await root.text({ action: "run", background: true, code }));
+	await notification(root.session, new RegExp(`^<program-result id="${id}" status="succeeded">`));
+	await until(() => programUsage().length === 2, "background usage");
+	assert.deepEqual(byModel(programUsage()), expected);
+	// Moved to the background, the usage before and after the move.
+	const before = programUsage().length;
+	const moved = /^Program (\S+) moved/.exec(await root.text({ action: "run", code: `${classifyCall("a")}await agent().send('hold');${classifyCall("a")}${classifyCall("b")}return "done"` }))[1];
+	assert.equal(root.session.messages.findLast((message) => message.role === "toolResult").usage, undefined);
+	root.state.hold.open();
+	await notification(root.session, new RegExp(`^<program-result id="${moved}" status="succeeded">`));
+	await until(() => programUsage().length === before + 2, "moved usage");
+	assert.deepEqual(byModel(programUsage().slice(before)), expected);
+	// `/program`, whose run is a message.
+	writeFileSync(join(root.cwd, "classify.js"), code);
+	await root.session.prompt("/program classify.js");
+	await until(() => programUsage().length === before + 4, "/program usage");
+	assert.deepEqual(byModel(programUsage().slice(before + 2)), expected);
+	assert.equal(root.session.messages.at(-1).usage, undefined);
+});

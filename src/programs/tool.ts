@@ -13,7 +13,7 @@ import { agentSession, lane } from "../roots/rpc-patches.ts";
 import { setTimeout as delay } from "node:timers/promises";
 import { programScope } from "./scope.ts";
 import type { PiCodemode } from "./codemode.ts";
-import { CLEANUP_TIMEOUT_MS, executeProgram, PROGRAM_TOOL_NAME, type ProgramRunOptions } from "./execute.ts";
+import { CLEANUP_TIMEOUT_MS, executeProgram, PROGRAM_TOOL_NAME, type ModelUsage, type ProgramRunOptions } from "./execute.ts";
 import { commandSession, runDetached } from "./pi-patches.ts";
 import { programDescription, programLoadout, programRenderers } from "./loadout.ts";
 import { randomUUID } from "node:crypto";
@@ -102,9 +102,11 @@ export function registerProgramTools(
 	) => {
 		const scope = programScope(id, caller, pi, current, { agentDir, limits: settings, extensions: settings.extensions, background: background === true });
 		let run: Awaited<ReturnType<typeof executeProgram>> | undefined;
+		const modelUsage = new Map<string, ModelUsage>();
 		try {
 			run = await executeProgram(toolCallId, code, signal, current, {
 				...options,
+				modelUsage,
 				globals: (track) => agentGlobals(scope.host, track),
 				// On the first line, so line numbers in errors match the script as written.
 				prepare: (source) => withAgentPrefix(args === undefined ? source : `const args = ${JSON.stringify(args)};${source}`),
@@ -122,6 +124,9 @@ export function registerProgramTools(
 				run.result.isError = true;
 				run.abandoned = true;
 			}
+			// A run whose result is not its tool call's, which carries the usage for Pi to count: one in the background, moved
+			// there, that `/program` runs, or that failed with an error rather than a result.
+			if (!run || options.detached()) for (const record of modelUsage.values()) (pi as { appendUsage?(record: object): void }).appendUsage?.({ kind: "program", ...record });
 		}
 		return run;
 	};
