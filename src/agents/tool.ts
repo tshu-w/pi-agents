@@ -64,7 +64,7 @@ export function registerAgentTool(
 			timeout: Type.Optional(Type.Number({ minimum: 10, maximum: 3600, description: "Maximum seconds for `wait` (default: 300, min: 10, max: 3600). Timeout does not interrupt Agents." })),
 			query: Type.Optional(Type.String({ description: "Search query for `list`, matching ID, name, cwd, summaries, and user messages. Case-insensitive; spaces mean AND; `|` means OR." })),
 			state: Type.Optional(StringEnum(["running", "waiting", "queued", "idle"] as const, { description: "State for `list`: running (processing an input), waiting (turn ended; resumes when its background work returns), queued (input awaiting a slot), or idle (nothing pending)." })),
-			limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 200, description: "Maximum Agents returned by `list` or entries by `read` (default: 20, max: 200), or lines to read for `read` with `entryId` (default: all lines)." })),
+			limit: Type.Optional(Type.Integer({ minimum: 1, description: "Maximum Agents returned by `list` or entries by `read` (default: 20, max: 200), or lines to read for `read` with `entryId` (default: all lines)." })),
 			offset: Type.Optional(Type.Integer({ minimum: 0, description: "Number of Agents to skip for `list` or of the latest entries for `read` (default: 0), or the line to start from for `read` with `entryId` (1-indexed, default: 1)." })),
 			entryId: Type.Optional(Type.String({ description: "Entry ID for `read`, to read that entry in full." })),
 		}),
@@ -146,6 +146,7 @@ export function registerAgentTool(
 					rejectFields(params, "list", ["name", "message", "cwd", "context", "model", "thinkingLevel", "target", "deliverAs", "timeout", "disown", "entryId"]);
 					const offset = params.offset ?? 0;
 					const limit = params.limit ?? 20;
+					if (limit > 200) throw new Error("`limit` must not exceed 200.");
 					const all = await visible(self, signal);
 					const entries = all.filter((entry) => entry.id !== self.id && (!params.state || entry.state === params.state));
 					const items = searchEntries(entries, params.query);
@@ -168,6 +169,8 @@ export function registerAgentTool(
 				case "read": {
 					rejectFields(params, "read", ["name", "message", "cwd", "context", "model", "thinkingLevel", "deliverAs", "timeout", "query", "state", "disown"]);
 					if (targets?.length !== 1) throw new Error("read requires one target");
+					// Lines of an entry have no maximum, as history view's.
+					if (params.entryId === undefined && (params.limit ?? 0) > 200) throw new Error("`limit` must not exceed 200.");
 					const all = await visible(self, signal);
 					const entry = resolveIn(all, targets[0]!);
 					const who = label(entry, all.map((each) => each.id));

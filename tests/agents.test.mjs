@@ -323,6 +323,9 @@ test("read shows an Agent's latest entries oldest first, or one in full, also wh
 	assert.deepEqual([question.role, answer.role], ["custom", "assistant"]);
 	assert.match(textOf(latest.content), new RegExp(`^Agent worker \\(${short}\\)  idle: latest entries \\(2/${total}, offset 0\\)\\n\\n${question.entryId}  custom  \\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d\\n  <agent-message [^\\n]*two </agent-message>\\n\\n${answer.entryId}  assistant  [^\\n]*\\n  answer:two\\|seen:one,two\\n\\n\\[${total - 2} older entries\\. Use offset=2 to continue\\.\\]$`));
 	assert.equal((await root.callResult({ action: "read", target: "worker", offset: 2, limit: 1 })).details.entries[0].role, "assistant");
+	await assert.rejects(root.call({ action: "read", target: "worker", limit: 201 }), /`limit` must not exceed 200\./);
+	await assert.rejects(root.call({ action: "list", limit: 201 }), /`limit` must not exceed 200\./);
+	assert.match(await root.call({ action: "read", target: "worker", entryId: answer.entryId, limit: 500 }), /answer:two/);
 	assert.equal(await root.call({ action: "read", target: id, offset: total }), `No entries at offset ${total} (total: ${total}).`);
 	assert.match(await root.call({ action: "read", target: short, entryId: answer.entryId }), new RegExp(`^${answer.entryId}  assistant  [^\\n]*\\nanswer:two\\|seen:one,two$`));
 	await assert.rejects(root.call({ action: "read", target: "worker", entryId: "zzzz" }), new RegExp(`^Error: No entry zzzz in the conversation of worker \\(${short}\\)\\.$`));
