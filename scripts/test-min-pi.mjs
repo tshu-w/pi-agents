@@ -1,6 +1,6 @@
-// Runs the tests and the type check against the lowest Pi that peerDependencies allow, in a copy of the
-// repository whose development dependencies take that Pi, so that the working tree's node_modules and lock
-// file keep the Pi of devDependencies.
+// Runs the tests against the lowest Pi that peerDependencies allow, in a copy of the repository whose development
+// dependencies take that Pi, so that the working tree's node_modules and lock file keep the Pi of devDependencies.
+// The type check runs only against the latest Pi, with `npm test`: Pi loads extensions without one.
 import { execFileSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -45,7 +45,9 @@ try {
 			queue.push(name);
 		}
 	}
-	writeFileSync(join(copy, "package.json"), `${JSON.stringify({ ...pkg, devDependencies, overrides }, null, "\t")}\n`);
+	// The tests alone, without the type check some test scripts start with.
+	const scripts = { ...pkg.scripts, test: pkg.scripts.test.replace(/^(tsc -p tsconfig\.json|npm run typecheck) && /, "") };
+	writeFileSync(join(copy, "package.json"), `${JSON.stringify({ ...pkg, scripts, devDependencies, overrides }, null, "\t")}\n`);
 	rmSync(join(copy, "package-lock.json"), { force: true });
 	// A repository of its own with a commit, as code that reads its version from Git expects one.
 	run("git", ["init", "--quiet"]);
@@ -53,7 +55,6 @@ try {
 	console.log(`Pi ${version}`);
 	run("npm", ["install", "--no-audit", "--no-fund"]);
 	run("npm", ["test"]);
-	if (pkg.scripts?.typecheck) run("npm", ["run", "typecheck"]);
 } finally {
 	rmSync(copy, { recursive: true, force: true });
 }

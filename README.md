@@ -16,7 +16,7 @@ npm install -g @tshu-w/pi-agents
 pi install "$(npm root -g)/@tshu-w/pi-agents"
 ```
 
-pi-agents requires Pi 1.6.0 or later. Enable `program`, which replaces Pi's `codemode`, with `{ "defaultTools": ["+program"] }` in `settings.json`.
+pi-agents requires Pi 1.2.0 or later. Enable `program`, which replaces Pi's `codemode`, with `{ "defaultTools": ["+program"] }` in `settings.json`.
 
 To use only the extension, without the workbench, run `pi install npm:@tshu-w/pi-agents`.
 
