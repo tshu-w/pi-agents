@@ -50,7 +50,8 @@ function appendNote(content: AgentToolResult<unknown>["content"], note: string):
 	else content.push({ type: "text", text: note });
 }
 
-type Usage = NonNullable<AssistantMessage["usage"]>;
+// With the fields newer Pi releases add.
+type Usage = NonNullable<AssistantMessage["usage"]> & { cacheWrite1h?: number; reasoning?: number; imageOutput?: number; cost: { totalFromProvider?: boolean } };
 
 /** What one model's calls of a Program's `models.*` used, as `pi.appendUsage()` takes it. */
 export interface ModelUsage {

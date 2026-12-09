@@ -78,7 +78,7 @@ export function readSettings(agentDir: string): Settings {
 	return settings;
 }
 
-const MIN_PI_VERSION = "1.2.0";
+const MIN_PI_VERSION = "1.6.0";
 const EXIT_GRACE_MS = 30_000;
 
 function olderThan(version: string, minimum: string): boolean {

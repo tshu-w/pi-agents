@@ -20,6 +20,7 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run typecheck
+      - run: npm run test:min-pi
 
   latest-pi:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'

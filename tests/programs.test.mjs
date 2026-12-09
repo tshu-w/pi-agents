@@ -917,7 +917,7 @@ function fakeClassifiers(session) {
 }
 const classifyCall = (id) => `await models.classify({ provider: "t", id: "${id}" }, { state: {}, questions: { q: { type: "choice", instructions: "Which?", criteria: { yes: "Yes", no: "No" } } } });`;
 
-test("a Program's models usage counts once: in its tool result in the foreground, otherwise as program usage by model", async (t) => {
+test("a Program's models usage counts once: in its tool result in the foreground, otherwise as program usage by model", { skip: needsAppendUsage }, async (t) => {
 	const root = await startRoot(undefined, undefined, {}, {}, [], "rpc");
 	t.after(root.close);
 	fakeClassifiers(root.session);

@@ -9,6 +9,7 @@
 
 ### Changed
 
+- **Breaking:** pi-agents requires Pi 1.6.0 or later, the lowest release its tests and type check pass on; `npm run test:min-pi` runs them on it, beside the latest one that `npm test` uses.
 - **Breaking:** `agent`'s `abort` action is `interrupt`, its result `Agent <name> (<id>) interrupted.` with details `{ id, interrupted }`, and a Program Agent handle's `abort()` is `interrupt()`.
 - **Breaking:** Outcomes: `agent-result` is `completed`, `failed`, or `cancelled` instead of `aborted`; `program-result` and Program states are `succeeded`, `failed`, or `cancelled` instead of `completed` and `stopped`. Timeouts, and inputs and Programs that end because their caller went offline or its process exited, are `failed`; only a stop by the user or the owner is `cancelled`, and its result ends with `Cancelled by the user.` or `Cancelled by its owner.` A `send()` timeout shows its call as `error`. Sessions keep the old values they recorded.
 - **Breaking:** An Agent whose turn ended is `waiting` while Agents it owns or its background Programs are still live, and a root that is not busy is `waiting` instead of `running` while its tree has live work.

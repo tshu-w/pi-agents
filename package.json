@@ -35,7 +35,8 @@
   },
   "scripts": {
     "test": "node tests/run.mjs --test --test-timeout=30000 \"tests/*.test.mjs\"",
-    "typecheck": "tsc -p tsconfig.json"
+    "typecheck": "tsc -p tsconfig.json",
+    "test:min-pi": "node scripts/test-min-pi.mjs"
   },
   "dependencies": {
     "@lydell/node-pty": "^1.2.0-beta.15",
@@ -43,9 +44,9 @@
     "@xterm/headless": "^6.0.0"
   },
   "peerDependencies": {
-    "@earendil-works/pi-ai": ">=1.2.0",
-    "@earendil-works/pi-coding-agent": ">=1.2.0",
-    "@earendil-works/pi-tui": ">=1.2.0",
+    "@earendil-works/pi-ai": ">=1.6.0",
+    "@earendil-works/pi-coding-agent": ">=1.6.0",
+    "@earendil-works/pi-tui": ">=1.6.0",
     "typebox": "*"
   },
   "peerDependenciesMeta": {
