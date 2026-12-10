@@ -10,6 +10,7 @@
 
 ### Changed
 
+- The main Agent reports an Agent's result only when the user must decide, something they need failed, or it is what they asked for, and says nothing for the rest.
 - `npm run test:min-pi` runs the tests on Pi 1.2.0, the lowest release pi-agents supports, beside the latest one that `npm test` and the type check use.
 - **Breaking:** `agent`'s `abort` action is `interrupt`, its result `Agent <name> (<id>) interrupted.` with details `{ id, interrupted }`, and a Program Agent handle's `abort()` is `interrupt()`.
 - **Breaking:** Outcomes: `agent-result` is `completed`, `failed`, or `cancelled` instead of `aborted`; `program-result` and Program states are `succeeded`, `failed`, or `cancelled` instead of `completed` and `stopped`. Timeouts, and inputs and Programs that end because their caller went offline or its process exited, are `failed`; only a stop by the user or the owner is `cancelled`, and its result ends with `Cancelled by the user.` or `Cancelled by its owner.` A `send()` timeout shows its call as `error`. Sessions keep the old values they recorded.
