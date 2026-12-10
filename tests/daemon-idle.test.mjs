@@ -1,3 +1,4 @@
+import "./isolated.mjs";
 import assert from 'node:assert/strict';
 import net from 'node:net';
 import { once } from 'node:events';
@@ -263,7 +264,7 @@ test('the daemon starts an offline recipient in a host, exits idle and restarts 
     }
   `);
   const child = spawn(process.execPath, [join(directory, 'runner.mjs')], {
-    env: { ...process.env, PI_AGENTS_STATE_DIR: join(directory, 'state'), NODE_OPTIONS: `--import=${join(directory, 'clock.mjs')}` },
+    env: { ...process.env, PI_AGENTS_STATE_DIR: join(directory, 'state'), NODE_OPTIONS: `--import=${process.env.PI_TEST_NET_GATE} --import=${join(directory, 'clock.mjs')}` },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let output = '';

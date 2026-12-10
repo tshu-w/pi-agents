@@ -1,3 +1,4 @@
+import "./isolated.mjs";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";

@@ -1,3 +1,4 @@
+import "./isolated.mjs";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -34,7 +35,8 @@ Object.assign(process.env, {
 	PI_OFFLINE: "1",
 	PI_SKIP_VERSION_CHECK: "1",
 	PI_TELEMETRY: "0",
-	NODE_OPTIONS: `--import=${clock}`,
+	// The network gate stays, before the clock.
+	NODE_OPTIONS: `--import=${process.env.PI_TEST_NET_GATE} --import=${clock}`,
 	TERM: "xterm-256color",
 	AGENTS_TEST_RELEASE: join(home, "release"),
 });
@@ -332,7 +334,7 @@ test("a terminal attaching to a background host gets Pi's startup queries and st
 		await new Promise((resolve) => setTimeout(resolve, 100));
 	}
 	setInterval(() => {}, 1000);`);
-	const socket = await startHost(paths, { pi: process.execPath, args: [script], cwd: home, env: { ...process.env, NODE_OPTIONS: "" } });
+	const socket = await startHost(paths, { pi: process.execPath, args: [script], cwd: home, env: { ...process.env, NODE_OPTIONS: `--import=${process.env.PI_TEST_NET_GATE}` } });
 	await delay(800);
 	const connection = net.connect(socket);
 	let output = "";
@@ -439,7 +441,7 @@ test("--mode rpc --session joins a Session a Pi outside a host holds, or reports
 	const locks = fileURLToPath(new URL("../src/roots/locks.mjs", import.meta.url));
 	const holder = spawn(process.execPath, ["--input-type=module", "-e",
 		`const { reserve } = await import(${JSON.stringify(locks)}); reserve(${JSON.stringify(paths.locks)}, ${JSON.stringify(sessionFile)}, ${JSON.stringify(host.session.id)}); console.log("held"); setInterval(() => {}, 1000);`,
-	], { env: { ...process.env, NODE_OPTIONS: "" }, stdio: ["ignore", "pipe", "inherit"] });
+	], { env: { ...process.env, NODE_OPTIONS: `--import=${process.env.PI_TEST_NET_GATE}` }, stdio: ["ignore", "pipe", "inherit"] });
 	await new Promise((resolve) => holder.stdout.once("data", resolve));
 	const occupied = await run(["--mode", "rpc", "--session", sessionFile]);
 	holder.kill("SIGKILL");
@@ -654,7 +656,7 @@ test("host redraw timer preserves newer resize and post-exit resize keeps FRAME.
 	writeFileSync(resizeScript, `process.stdout.on("resize", () => process.stdout.write(\`SIZE:\${process.stdout.columns}x\${process.stdout.rows}\\n\`));
 	process.stdout.write("READY\\n");
 	setInterval(() => {}, 1000);`);
-	const resizeSocket = await startHost(paths, { pi: process.execPath, args: [resizeScript], cwd: home, cols: 80, rows: 24, env: { ...process.env, NODE_OPTIONS: "" } });
+	const resizeSocket = await startHost(paths, { pi: process.execPath, args: [resizeScript], cwd: home, cols: 80, rows: 24, env: { ...process.env, NODE_OPTIONS: `--import=${process.env.PI_TEST_NET_GATE}` } });
 	await delay(150);
 	const c1 = net.connect(resizeSocket);
 	let out = "";
@@ -671,7 +673,7 @@ test("host redraw timer preserves newer resize and post-exit resize keeps FRAME.
 	// 2. A FRAME.resize arriving within 100ms after child exit does not crash the host or lose FRAME.exited.
 	const exitScript = join(home, "exit-soon.mjs");
 	writeFileSync(exitScript, `setTimeout(() => process.exit(7), 50);`);
-	const exitSocket = await startHost(paths, { pi: process.execPath, args: [exitScript], cwd: home, cols: 80, rows: 24, env: { ...process.env, NODE_OPTIONS: "" }, waitForTerminal: true });
+	const exitSocket = await startHost(paths, { pi: process.execPath, args: [exitScript], cwd: home, cols: 80, rows: 24, env: { ...process.env, NODE_OPTIONS: `--import=${process.env.PI_TEST_NET_GATE}` }, waitForTerminal: true });
 	const c2 = net.connect(exitSocket);
 	let exited;
 	const closed = new Promise((resolve) => c2.on("close", resolve));
