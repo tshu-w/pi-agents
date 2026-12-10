@@ -53,12 +53,33 @@ function describeProgram(intro: string, agentApi: string, codemodeDescription: s
 	return `${intro}\n\n${before}\n\n${agentApi}${after}`;
 }
 
+/**
+ * The declarations of the tools around `program`, as `codemode`'s are. Where Pi lists the tools scripts can call in a
+ * `codemode` system prompt section, which only Pi's own `codemode` writes, `program` writes it as its `program`
+ * section, from the tools of each Agent's own Session.
+ */
 export function programLoadout(pi: ExtensionAPI, piCodemode: PiCodemode, intro: string, agentApi: string): (loadout: Loadout) => Changes {
+	// The direct tools active when the last section was written, which `only` leaves undeclared; undefined before the first.
+	let listed: Set<string> | undefined;
 	const { prepareLoadout } = piCodemode.createCodemodeToolDefinition({
 		models: true,
 		getMode: () => codemodeSettings(pi).mode,
 		getInlineBudget: () => codemodeSettings(pi).inlineBudget,
+		getListedTools: () => listed,
 	});
+	const { createCodemodeSection } = piCodemode;
+	if (createCodemodeSection) {
+		pi.on("before_agent_start", (event) => {
+			const { sections } = event.systemPromptOptions;
+			const active = new Set(pi.getActiveTools());
+			const tools = pi.getAllTools();
+			listed = new Set(tools.filter((tool) => tool.exposure === "direct" && active.has(tool.name)).map((tool) => tool.name));
+			const { mode, inlineBudget } = codemodeSettings(pi);
+			const section = active.has(PROGRAM_TOOL_NAME) ? createCodemodeSection(tools, active, mode, inlineBudget ?? piCodemode.inlineBudget ?? 0) : undefined;
+			if (section) sections[PROGRAM_TOOL_NAME] = section;
+			else delete sections[PROGRAM_TOOL_NAME];
+		});
+	}
 	return (loadout) => {
 		const changes = prepareLoadout!(loadout) ?? {};
 		const { [CODEMODE_TOOL_NAME]: codemodeDescription, ...descriptions }: Record<string, string> = { ...changes.descriptions };
@@ -68,7 +89,8 @@ export function programLoadout(pi: ExtensionAPI, piCodemode: PiCodemode, intro: 
 }
 
 export function programDescription(piCodemode: PiCodemode, intro: string, agentApi: string): string {
-	return describeProgram(intro, agentApi, piCodemode.createCodemodeDescription([], { models: true }));
+	const codemode = piCodemode.createCodemodeDescription?.([], { models: true }) ?? piCodemode.createCodemodeToolDefinition({ models: true }).description;
+	return describeProgram(intro, agentApi, codemode);
 }
 
 export function programRenderers(piCodemode: PiCodemode): Renderers {

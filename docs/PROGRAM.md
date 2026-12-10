@@ -107,7 +107,9 @@ interface AgentHandle {
 declare function agent(options?: AgentOptions): AgentHandle;
 ```
 
-[the tool list, as set by `codemode.mode`]
+[before Pi 1.9.0, the tool list, as set by `codemode.mode`]
+
+From Pi 1.9.0, Pi lists the tools scripts can call in the `codemode` system prompt section, which only its own `codemode` writes. While `program` is active, pi-agents writes the same list, as Pi would for `codemode` and `codemode.mode`, as the `program` section of each Agent's own prompt; the description refers to it as the `codemode` section.
 
 #### `promptSnippet`
 

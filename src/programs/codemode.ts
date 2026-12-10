@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { getKeybindings } from "@earendil-works/pi-tui";
-import { getPackageDir, type AgentToolResult, type AgentToolUpdateCallback, type ExtensionToolContext, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { getPackageDir, VERSION, type AgentToolResult, type AgentToolUpdateCallback, type ExtensionToolContext, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 
 type Codemode = typeof import("@earendil-works/pi-codemode");
 
@@ -37,10 +37,17 @@ export function loadPiWorkerSource(): Promise<PiWorkerSource> {
 	return workerSource;
 }
 
-/** Parts of Pi's `codemode` tool that its package entry does not export. */
+/**
+ * Parts of Pi's `codemode` tool that its package entry does not export, the Pi internals pi-agents depends on with
+ * `installProgramPatches`. Pi 1.9.0 lists the tools scripts can call in a `codemode` system prompt section, made by
+ * `createCodemodeSection`; earlier releases list them in the tool's description, made by `createCodemodeDescription`.
+ */
 export interface PiCodemode {
 	createCodemodeToolDefinition(options: Record<string, unknown>): ToolDefinition & { reachesTools: (input: { code: unknown }) => "all" | string[] };
-	createCodemodeDescription(tools: unknown[], options?: Record<string, unknown>): string;
+	createCodemodeDescription?(tools: unknown[], options?: Record<string, unknown>): string;
+	createCodemodeSection?(tools: unknown[], active: Set<string>, mode: "on" | "only", budget: number): string | undefined;
+	/** The section's default estimated-token budget for declarations, with `createCodemodeSection`. */
+	inlineBudget?: number;
 	codemodeSchema: unknown;
 	executeCodemode(
 		toolCallId: string,
@@ -65,9 +72,22 @@ export function loadPiCodemode(): Promise<PiCodemode> {
 			load("extensions/codemode/renderer.js"),
 			importPiDependency("@earendil-works/pi-tui"),
 		]);
+		// Checked before pi-agents patches anything, so that a Pi without them fails to load it cleanly.
+		const missing = [
+			typeof tool.createCodemodeToolDefinition !== "function" && "createCodemodeToolDefinition",
+			tool.codemodeSchema === undefined && "codemodeSchema",
+			typeof tool.createCodemodeSection !== "function" && typeof tool.createCodemodeDescription !== "function" && "createCodemodeSection",
+			typeof execute.executeCodemode !== "function" && "executeCodemode",
+			typeof renderer.codemodeRenderers?.renderResult !== "function" && "codemodeRenderers",
+		].filter(Boolean);
+		if (missing.length > 0) throw new Error(`pi-agents does not support Pi ${VERSION}: its codemode lacks ${missing.join(", ")}`);
+		const section = typeof tool.createCodemodeSection === "function";
+		const defaults = section ? (await load("core/settings-defaults.js")).SETTINGS_DEFAULTS : undefined;
 		return {
 			createCodemodeToolDefinition: tool.createCodemodeToolDefinition,
-			createCodemodeDescription: tool.createCodemodeDescription,
+			...(section
+				? { createCodemodeSection: tool.createCodemodeSection, inlineBudget: defaults?.codemode?.inlineBudget ?? 0 }
+				: { createCodemodeDescription: tool.createCodemodeDescription }),
 			codemodeSchema: tool.codemodeSchema,
 			executeCodemode: execute.executeCodemode,
 			// A bundled Pi keeps its keybindings in its embedded pi-tui, which `dist/` does not import;

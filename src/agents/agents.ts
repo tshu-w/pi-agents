@@ -1005,7 +1005,8 @@ export class Agents {
 				// It stands in for the built-in MCP extension, so the Agents this Agent owns find these tools as MCP tools too.
 				{ name: "mcp", builtin: true, factory: ownerMcp },
 			],
-			additionalExtensionPaths: [EXTENSION_PATH, "builtin:codemode", "builtin:tool_search", MCP_EXTENSION_PATH, ...this.extensions],
+			// The owner's MCP tools first, which it syncs before a prompt, so that the `program` section pi-agents writes then lists them.
+			additionalExtensionPaths: [MCP_EXTENSION_PATH, EXTENSION_PATH, "builtin:codemode", "builtin:tool_search", ...this.extensions],
 		});
 		await resourceLoader.reload();
 		const loadErrors = resourceLoader.getExtensions().errors;

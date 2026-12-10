@@ -32,12 +32,15 @@ async function startRoot(cwd = mkdtempSync(join(agentDir, "cwd-")), sessionFile 
 	const messages = [];
 	const pending = [];
 	const state = { busy: 0, hold: gate(), declared: [], inputs: [] };
+	// The system prompt a request carries, its sections included.
+	const systemOf = (context) => [context.systemPrompt ?? "", ...context.messages.filter((message) => message.role === "system").flatMap((message) => [textOf(message.content ?? ""), ...Object.values(message.sections ?? {})])].join("\n");
 	const route = async (context, options) => {
 		const last = context.messages.at(-1);
 		const first = textOf(context.messages.find((message) => message.role === "user")?.content ?? "");
 		if (first.startsWith("<agent-message ")) {
 			const input = textOf(context.messages.findLast((message) => message.role === "user").content);
 			state.inputs.push(input);
+			state.agentSystem = systemOf(context);
 			const body = bodyOf(input);
 			const late = /^late:(.*)$/s.exec(bodyOf(first))?.[1];
 			if (late && !input.startsWith("<agent-message ")) {
@@ -73,6 +76,7 @@ async function startRoot(cwd = mkdtempSync(join(agentDir, "cwd-")), sessionFile 
 			return ai.fauxAssistantMessage(`answer:${body}`);
 		}
 		state.declared = context.messages.filter((message) => message.role === "system").flatMap((message) => message.toolsAdded ?? []);
+		state.system = systemOf(context);
 		if (last?.role === "user" && textOf(last.content) === "call") {
 			const [tool, args] = pending.shift();
 			return ai.fauxAssistantMessage(ai.fauxToolCall(tool, args));
@@ -693,21 +697,34 @@ test("codemode.mode decides whether program lists the direct tools or they keep 
 		await root.session.prompt("hello");
 		return Object.fromEntries(root.state.declared.map((tool) => [tool.name, tool.description]));
 	};
+	// Pi 1.9.0 lists the tools scripts can call in a system prompt section, as `program`'s; earlier releases in its description.
+	const section = major > 1 || minor >= 9;
 	const on = await startRoot();
 	const readDescription = on.session.getAllTools().find((tool) => tool.name === "read").description;
 	let tools = await declared(on);
 	assert.deepEqual(Object.keys(tools).sort(), ["agent", "program", "read"]);
 	assert.ok(tools.read.startsWith(readDescription) && tools.read.length > readDescription.length);
 	assert.ok(!tools.program.includes(readDescription));
+	assert.ok(!on.state.system.includes(readDescription));
 	assert.ok(!tools.program.includes("Run JavaScript that calls other tools."));
 	assert.ok(!tools.program.includes("Run JavaScript code to orchestrate/compose tool calls"));
+	assert.ok(tools.program.includes("Agent API:"));
 	await on.close();
 	const only = await startRoot(undefined, undefined, {}, { codemode: { mode: "only" } });
 	tools = await declared(only);
 	assert.deepEqual(Object.keys(tools), ["program"]);
-	assert.ok(tools.program.includes(readDescription));
 	assert.ok(!tools.program.includes("Run JavaScript that calls other tools."));
-	assert.ok(tools.program.indexOf("Agent API:") < tools.program.indexOf("Nested tools:"));
+	if (section) {
+		assert.ok(!tools.program.includes(readDescription));
+		assert.ok(only.state.system.includes(readDescription));
+		// An owned Agent's own section lists them too.
+		await only.text({ action: "spawn", name: "child", message: "hi" }, "agent");
+		await only.text({ action: "wait", target: "child", timeout: 10 }, "agent");
+		assert.ok(only.state.agentSystem.includes(readDescription));
+	} else {
+		assert.ok(tools.program.includes(readDescription));
+		assert.ok(tools.program.indexOf("Agent API:") < tools.program.indexOf("Nested tools:"));
+	}
 	await only.close();
 });
 

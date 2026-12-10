@@ -108,6 +108,8 @@ export interface ProgramRunOptions {
 	modelUsage: Map<string, ModelUsage>;
 	appendEntry(customType: string, data: unknown): void;
 	getToolNamespace(name: string): { name: string } | undefined;
+	/** Each tool's prompt guidelines, which scripts get with its declaration (Pi 1.9.0). */
+	getToolGuidelines(): Map<string, string[]>;
 }
 
 interface SandboxExtras {
@@ -352,6 +354,7 @@ export async function executeProgram(
 			models: true,
 			appendEntry: options.appendEntry,
 			getToolNamespace: options.getToolNamespace,
+			getToolGuidelines: options.getToolGuidelines,
 		})));
 	} finally {
 		if (!scriptEnded) extras.ended();

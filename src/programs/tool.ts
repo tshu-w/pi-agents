@@ -112,6 +112,7 @@ export function registerProgramTools(
 				prepare: (source) => withAgentPrefix(args === undefined ? source : `const args = ${JSON.stringify(args)};${source}`),
 				appendEntry: (customType, data) => pi.appendEntry(customType, data),
 				getToolNamespace: (name) => pi.getAllTools().find((tool) => tool.name === name)?.namespace,
+				getToolGuidelines: () => new Map(pi.getAllTools().map((tool) => [tool.name, tool.promptGuidelines ?? []])),
 			});
 		} finally {
 			const deadline = Date.now() + CLEANUP_TIMEOUT_MS;
