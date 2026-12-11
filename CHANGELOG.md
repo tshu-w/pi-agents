@@ -8,6 +8,7 @@
 - A Program's `models.*` usage in the background, moved there, or run by `/program` is recorded in its caller's Session as `program` usage, one entry per model, which the footer and `/session` count; an owned Agent passes it on to its owner as it passes on `subagent` usage. In the foreground, its tool result already carries it.
 - `agent`'s `read` returns the latest entries of a visible Agent's conversation, or with `entryId` one entry in full, also while it works.
 - `messageUser` (default `false`): when on, a main Agent speaks to the user only through `message_user`, whose result carries what it said as `details.toUser`; it shows as its reply, and the workbench preview folds the rest of a turn.
+- With `messageUser`, an Agent's message, notification, or result that wakes the main Agent ends with when the user last wrote and how many messages it has sent them since.
 
 ### Changed
 

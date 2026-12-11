@@ -139,7 +139,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	};
 
 	pi.registerFlag(PROGRAM_ONLY_FLAG, { type: "boolean", description: "Present tools as with codemode.mode \"only\": scripts reach them through program" });
-	registerMainAgent(pi, settings.messageUser);
+	const mainAgent = registerMainAgent(pi, settings.messageUser);
 
 	let warnedBothScriptTools = false;
 	pi.on("session_start", (_event, current) => {
@@ -174,6 +174,8 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			},
 			receive: (text, delivery, messageId, from, notice) => {
 				const as = created.stopped ? "write" : delivery;
+				// An input that wakes the main Agent says when the user last wrote.
+				if (as !== "write") text += mainAgent.wakeNote(ctx);
 				pi.sendMessage(customMessage(text, as, { messageId, sender: from, notice }), as === "write"
 					? { deliverAs: "steer" }
 					: { deliverAs: as, triggerTurn: true });

@@ -1,4 +1,4 @@
-import { AssistantMessageComponent, getMarkdownTheme, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { AssistantMessageComponent, getMarkdownTheme, type ExtensionAPI, type ExtensionContext, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import { Container, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -45,7 +45,31 @@ function registerMessageUser(pi: ExtensionAPI): void {
 	});
 }
 
-export function registerMainAgent(pi: ExtensionAPI, messageUser = false): void {
+const pad = (value: number) => String(value).padStart(2, "0");
+const localTime = (at: number) => {
+	const date = new Date(at);
+	return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+};
+
+/**
+ * For an input no user wrote that wakes a Session, whose last turn ended with an answer, when the user last wrote and
+ * how many messages the main Agent sent them since, as a note after it, as pi-domo's `turnLine`; or nothing.
+ */
+export function turnNote(branch: SessionEntry[]): string {
+	const inputs = branch.filter((entry) => entry.type === "message" || entry.type === "custom_message");
+	const before = inputs.at(-1);
+	if (before?.type !== "message" || before.message.role !== "assistant" || before.message.stopReason === "toolUse") return "";
+	const last = inputs.findLastIndex((entry) => entry.type === "message" && entry.message.role === "user");
+	if (last < 0) return "";
+	const sent = inputs.slice(last + 1).filter((entry) => entry.type === "message" && entry.message.role === "toolResult"
+		&& entry.message.toolName === MESSAGE_USER_TOOL_NAME && !entry.message.isError
+		&& typeof (entry.message.details as { toUser?: { text?: unknown } } | undefined)?.toUser?.text === "string").length;
+	const since = sent ? ` You have sent the user ${sent} message${sent === 1 ? "" : "s"} since then.` : "";
+	return `\n\n[User last wrote at ${localTime((inputs[last] as Extract<SessionEntry, { type: "message" }>).message.timestamp)}.${since}]`;
+}
+
+/** Registers the main Agent; its result gives the note an input no user wrote gets as it wakes a main Agent with `message_user`. */
+export function registerMainAgent(pi: ExtensionAPI, messageUser = false): { wakeNote(ctx: ExtensionContext): string } {
 	pi.registerFlag(MAIN_FLAG, { type: "string", description: "Start the main Agent of this entry (used by pd main)" });
 	if (messageUser) registerMessageUser(pi);
 	let main = false;
@@ -89,4 +113,5 @@ export function registerMainAgent(pi: ExtensionAPI, messageUser = false): void {
 	pi.on("before_agent_start", (event) => {
 		if (main) event.systemPromptOptions.sections.main_agent = instructions;
 	});
+	return { wakeNote: (ctx) => messageUser && main && ctx.isIdle() ? turnNote(ctx.sessionManager.getBranch()) : "" };
 }

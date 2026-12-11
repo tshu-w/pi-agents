@@ -8,7 +8,8 @@ import { test } from "node:test";
 const agentDir = mkdtempSync(join(tmpdir(), "pi-agents-home-"));
 process.env.PI_CODING_AGENT_DIR = agentDir;
 process.on("exit", () => rmSync(agentDir, { recursive: true, force: true }));
-const { pi, ai, EXTENSION, createSession } = await import("./pi.mjs");
+const { pi, ai, EXTENSION, createSession, notification, textOf } = await import("./pi.mjs");
+const { turnNote } = await import("../src/main-agent.ts");
 const { statePaths } = await import("../src/roots/paths.mjs");
 
 /** A Session with `messageUser` as given, the main Agent's when `main`, whose model calls message_user once. */
@@ -19,8 +20,9 @@ async function start({ messageUser, main, excludeTools }) {
 	const mains = statePaths().mainSession;
 	mkdirSync(dirname(mains), { recursive: true });
 	writeFileSync(mains, JSON.stringify(main ? { main: sessionManager.getSessionFile() } : {}));
-	const route = (context) => context.messages.at(-1).role === "toolResult"
-		? ai.fauxAssistantMessage("Record of the work")
+	// An owned Agent, whose input is a message from its owner, answers; the main Agent tells the user once.
+	const route = (context) => /^<agent-message /.test(textOf(context.messages.find((message) => message.role === "user")?.content ?? "")) ? ai.fauxAssistantMessage("Child done")
+		: context.messages.at(-1).role === "toolResult" || context.messages.at(-1).role === "custom" ? ai.fauxAssistantMessage("Record of the work")
 		: ai.fauxAssistantMessage(ai.fauxToolCall("message_user", { text: "It is done." }));
 	const session = await createSession({ cwd, route, extensions: [EXTENSION], sessionManager, ...(excludeTools && { excludeTools }) });
 	// Older Pi starts extensions again on a reload only with a binding such as onError.
@@ -58,4 +60,30 @@ test("a main Agent keeps message_user after a reload turns it on and a move in t
 	assert.ok(session.getActiveToolNames().includes("message_user"));
 	await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
 	session.dispose();
+});
+
+test("an input no user wrote that wakes a main Agent with message_user says when the user last wrote and what it sent them since", async () => {
+	const at = new Date(2026, 11, 11, 20, 46).getTime();
+	const entry = (message) => ({ type: "message", id: String(Math.random()), parentId: null, timestamp: "", message: { timestamp: at, ...message } });
+	const user = entry({ role: "user", content: "Do it" });
+	const answer = entry({ role: "assistant", content: [], stopReason: "stop" });
+	const told = entry({ role: "toolResult", toolName: "message_user", isError: false, details: { toUser: { text: "Done" } } });
+	const calling = entry({ role: "assistant", content: [], stopReason: "toolUse" });
+	assert.equal(turnNote([user, answer]), "\n\n[User last wrote at 2026-12-11 20:46.]");
+	assert.equal(turnNote([user, calling, told, answer]), "\n\n[User last wrote at 2026-12-11 20:46. You have sent the user 1 message since then.]");
+	assert.equal(turnNote([user, calling, told, calling, told, answer]), "\n\n[User last wrote at 2026-12-11 20:46. You have sent the user 2 messages since then.]");
+	// Mid-turn, after the user's own input, or before the user wrote, nothing.
+	for (const branch of [[user, calling, told], [user, answer, user], [answer]]) assert.equal(turnNote(branch), "");
+
+	for (const messageUser of [true, false]) {
+		const session = await start({ messageUser, main: true });
+		await session.prompt("hello");
+		const signal = new AbortController().signal;
+		await session.getToolDefinition("agent").execute("spawn", { action: "spawn", name: "worker", message: "work" }, signal, undefined, session.extensionRunner.createToolContext("spawn", signal));
+		const text = textOf((await notification(session, /^<agent-result name="worker"/)).content);
+		if (messageUser) assert.match(text, /<\/agent-result>\n\n\[User last wrote at \d{4}-\d\d-\d\d \d\d:\d\d\. You have sent the user 1 message since then\.\]$/);
+		else assert.match(text, /<\/agent-result>$/);
+		await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+		session.dispose();
+	}
 });
