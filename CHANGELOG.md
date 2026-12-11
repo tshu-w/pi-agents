@@ -7,6 +7,7 @@
 - Pi 1.9.0 support: `program` lists the tools scripts can call in a `program` system prompt section of each Agent's prompt, as Pi's own `codemode` lists them from 1.9.0 in its `codemode` section, and gives scripts the tools' guidelines. pi-agents checks the Pi internals it uses before it patches any, and names a missing one.
 - A Program's `models.*` usage in the background, moved there, or run by `/program` is recorded in its caller's Session as `program` usage, one entry per model, which the footer and `/session` count; an owned Agent passes it on to its owner as it passes on `subagent` usage. In the foreground, its tool result already carries it.
 - `agent`'s `read` returns the latest entries of a visible Agent's conversation, or with `entryId` one entry in full, also while it works.
+- `messageUser` (default `false`): when on, a main Agent speaks to the user only through `message_user`, whose result carries what it said as `details.toUser`; it shows as its reply, and the workbench preview folds the rest of a turn.
 
 ### Changed
 

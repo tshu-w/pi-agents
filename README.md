@@ -35,7 +35,7 @@ Ask it in plain words, such as "review each package in the background". It start
 | `pd attach <session>` | Attaches to an Agent, starting it if needed |
 | `/tasks` | Opens an Agent or background Program to watch or talk to it |
 
-Plain `pd` starts Pi as an Agent that can delegate the same way. Set limits and the extensions that child Agents load under `"pi-agents"` in `settings.json`. See [SPEC §8](docs/SPEC.md#8-configuration).
+Plain `pd` starts Pi as an Agent that can delegate the same way. Set limits, the extensions that child Agents load, and `messageUser`, whether the main Agent speaks to the user only through `message_user`, under `"pi-agents"` in `settings.json`. See [SPEC §8](docs/SPEC.md#8-configuration).
 
 ## Limitations
 
