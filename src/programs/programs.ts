@@ -1,60 +1,29 @@
 import { randomUUID } from "node:crypto";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { CANCELLED_BY_OWNER, CANCELLED_BY_USER, OFFLINE_RESULT, shortId, trackTreeWork, type Notice } from "../agents/registry.ts";
-import { deferred, hold, settlesBy, waitFor, type Deferred, type Held, type WaitEnd } from "../agents/wait.ts";
+import { deferred, hold, settlesBy, throwSettled, waitFor, type Deferred, type Held, type WaitEnd } from "../agents/wait.ts";
 import { boundText } from "../output.ts";
 import { CLEANUP_TIMEOUT_MS, PROGRAM_TOOL_NAME, type ProgramFiles, type ProgramOutcome, type ProgramRunResult } from "./execute.ts";
 
 const PROGRAM_ENTRY = "pi-agents-program";
 export const CLEANUP_ERROR = "Cleanup error: some of the Program's work did not stop within the timeout and may still be running.";
+export const PROGRAM_RESULT_TAG = "program-result";
+export const SCRIPT_HEADER = /^Script (?:completed|failed)\n(?:Wall time ([\d.]+) seconds\n)?Output:\n/;
 
 type Item = ProgramRunResult["result"]["content"][number];
-
 export type ProgramState = "running" | ProgramOutcome;
+export interface ProgramRecord { id: string; state: ProgramState; startedAt: number; content?: Item[]; isError?: boolean; files?: ProgramFiles; calls?: unknown[]; offline?: boolean; undelivered?: boolean; }
+export interface ProgramView { record: ProgramRecord; code?: string; result?: ProgramRunResult["result"]; }
+interface Running { record: ProgramRecord; code?: string; result?: ProgramRunResult["result"]; controller?: AbortController; done?: Promise<void>; release?: () => void; abandoned?: boolean; silent?: boolean; aborted?: boolean; }
+export interface ProgramWaitOutcome { end: WaitEnd; running: ProgramRecord[]; }
 
-export interface ProgramRecord {
-	id: string;
-	state: ProgramState;
-	startedAt: number;
-	content?: Item[];
-	isError?: boolean;
-	files?: ProgramFiles;
-	calls?: unknown[];
-	offline?: boolean;
-	undelivered?: boolean;
-}
+const ended = (r: ProgramRecord) => r.state !== "running";
+const textOf = (content: Item[] | undefined) => {
+	const [h = "", ...rest] = (content ?? []).flatMap(i => i.type === "text" ? [i.text] : []);
+	return h.endsWith("\n") ? h + rest.join("\n") : [h, ...rest].join("\n");
+};
 
-export interface ProgramView {
-	record: ProgramRecord;
-	code?: string;
-	result?: ProgramRunResult["result"];
-}
-
-interface Running {
-	record: ProgramRecord;
-	code?: string;
-	result?: ProgramRunResult["result"];
-	controller?: AbortController;
-	done?: Promise<void>;
-	release?: () => void;
-	abandoned?: boolean;
-	silent?: boolean;
-	aborted?: boolean;
-}
-
-export interface ProgramWaitOutcome {
-	end: WaitEnd;
-	running: ProgramRecord[];
-}
-
-function ended(record: ProgramRecord): boolean {
-	return record.state !== "running";
-}
-
-function textOf(content: Item[] | undefined): string {
-	const [header = "", ...rest] = (content ?? []).flatMap((item) => item.type === "text" ? [item.text] : []);
-	return header.endsWith("\n") ? header + rest.join("\n") : [header, ...rest].join("\n");
-}
+export const programListLine = (r: ProgramRecord, ids: string[]) => `${shortId(r.id, ids)}  ${r.state}`;
 
 export class Programs {
 	private programs = new Map<string, Running>();
@@ -62,91 +31,65 @@ export class Programs {
 	private closing = false;
 	private viewers = new Set<() => void>();
 	private held: Held[] = [];
+	private rootId: string;
+	private hooks: { appendEntry(t: string, d: unknown): void; notify(t: string, n: Notice): void; write(t: string, n: Notice): void; changed(): void };
 
-	constructor(
-		private rootId: string,
-		private hooks: {
-			appendEntry(customType: string, data: unknown): void;
-			notify(text: string, notice: Notice): void;
-			write(text: string, notice: Notice): void;
-			changed(): void;
-		},
-	) {}
+	constructor(rootId: string, hooks: { appendEntry(t: string, d: unknown): void; notify(t: string, n: Notice): void; write(t: string, n: Notice): void; changed(): void }) {
+		this.rootId = rootId; this.hooks = hooks;
+	}
 
 	restore(ctx: ExtensionContext): void {
-		const codes = new Map<string, string>();
-		const programCodes = new Map<string, string>();
-		for (const entry of ctx.sessionManager.getEntries()) {
-			if (entry.type === "message" && entry.message.role === "assistant") {
-				for (const part of entry.message.content) {
-					const code = part.type === "toolCall" && part.name === PROGRAM_TOOL_NAME ? (part.arguments as { code?: unknown }).code : undefined;
-					if (typeof code === "string") codes.set((part as { id: string }).id, code);
+		const codes = new Map<string, string>(), programCodes = new Map<string, string>();
+		for (const e of ctx.sessionManager.getEntries()) {
+			if (e.type === "message" && e.message.role === "assistant") {
+				for (const p of e.message.content) {
+					const code = p.type === "toolCall" && p.name === PROGRAM_TOOL_NAME ? (p.arguments as { code?: unknown }).code : undefined;
+					if (typeof code === "string") codes.set((p as { id: string }).id, code);
 				}
-			} else if (entry.type === "message" && entry.message.role === "toolResult" && entry.message.toolName === PROGRAM_TOOL_NAME) {
-				const id = (entry.message.details as { id?: unknown } | undefined)?.id;
-				const code = codes.get(entry.message.toolCallId);
+			} else if (e.type === "message" && e.message.role === "toolResult" && e.message.toolName === PROGRAM_TOOL_NAME) {
+				const id = (e.message.details as { id?: unknown } | undefined)?.id, code = codes.get(e.message.toolCallId);
 				if (typeof id === "string" && code !== undefined) programCodes.set(id, code);
 			}
-			if (entry.type !== "custom" || entry.customType !== PROGRAM_ENTRY) continue;
-			const record = entry.data as ProgramRecord;
-			this.programs.set(record.id, { record });
+			if (e.type === "custom" && e.customType === PROGRAM_ENTRY) {
+				const record = e.data as ProgramRecord;
+				this.programs.set(record.id, { record });
+			}
 		}
-		for (const program of this.programs.values()) {
-			program.code = programCodes.get(program.record.id);
+		for (const p of this.programs.values()) {
+			p.code = programCodes.get(p.record.id);
+			if (ended(p.record)) continue;
+			p.record.state = "failed";
+			p.record.content = [{ type: "text", text: `Script failed\nOutput:\nScript error:\n${OFFLINE_RESULT}` }];
+			p.record.isError = true; p.record.offline = true;
 		}
-		for (const program of this.programs.values()) {
-			const { record } = program;
-			if (ended(record)) continue;
-			record.state = "failed";
-			record.content = [{ type: "text", text: `Script failed\nOutput:\nScript error:\n${OFFLINE_RESULT}` }];
-			record.isError = true;
-			record.offline = true;
-		}
-		this.reportOffline();
-	}
-
-	private reportOffline(): void {
-		const records = this.list().filter((record) => record.offline || record.undelivered).reverse();
-		if (records.length === 0) return;
-		const notices = records.map((record) => {
-			if (record.undelivered) return this.notice(record);
-			const id = this.label(record);
-			return { text: `<${PROGRAM_RESULT_TAG} id="${id}" status="failed">\n${OFFLINE_RESULT}\n</${PROGRAM_RESULT_TAG}>`, result: { id, status: "failed", body: OFFLINE_RESULT }, images: [] };
+		const records = this.list().filter(r => r.offline || r.undelivered).reverse();
+		if (!records.length) return;
+		const notices = records.map(r => r.undelivered ? this.notice(r) : {
+			text: `<${PROGRAM_RESULT_TAG} id="${this.label(r)}" status="failed">\n${OFFLINE_RESULT}\n</${PROGRAM_RESULT_TAG}>`,
+			result: { id: this.label(r), status: "failed", body: OFFLINE_RESULT }, images: [],
 		});
-		const images = notices.flatMap((notice) => notice.images);
-		this.hooks.write(notices.map(({ text }) => text).join("\n\n"), { results: notices.map(({ result }) => result), ...(images.length ? { images } : {}) });
-		for (const record of records) {
-			delete record.offline;
-			delete record.undelivered;
-			this.persist(record);
-		}
+		const images = notices.flatMap(n => n.images);
+		this.hooks.write(notices.map(n => n.text).join("\n\n"), { results: notices.map(n => n.result), ...(images.length && { images }) });
+		for (const r of records) { delete r.offline; delete r.undelivered; this.persist(r); }
 	}
 
-	start(code: string, run: (id: string, signal: AbortSignal, abort: () => void, update: (result: unknown) => void) => Promise<ProgramRunResult>): ProgramRecord {
-		const id = randomUUID();
-		const controller = new AbortController();
-		return this.add(id, code, Date.now(), controller, (update) => run(id, controller.signal, () => controller.abort(new Error(CANCELLED_BY_USER)), update));
+	start(code: string, run: (id: string, signal: AbortSignal, abort: () => void, update: (r: unknown) => void) => Promise<ProgramRunResult>): ProgramRecord {
+		const id = randomUUID(), controller = new AbortController();
+		return this.add(id, code, Date.now(), controller, u => run(id, controller.signal, () => controller.abort(new Error(CANCELLED_BY_USER)), u));
 	}
 
-	add(id: string, code: string, startedAt: number, controller: AbortController, run: (update: (result: unknown) => void) => Promise<ProgramRunResult>): ProgramRecord {
-		const record: ProgramRecord = { id, state: "running", startedAt };
-		const program: Running = { record, code, controller };
-		const update = (result: unknown) => {
-			if (ended(record)) return;
-			program.result = result as Running["result"];
-			this.viewed();
-		};
-		this.programs.set(record.id, program);
+	add(id: string, code: string, startedAt: number, controller: AbortController, run: (update: (r: unknown) => void) => Promise<ProgramRunResult>): ProgramRecord {
+		const record: ProgramRecord = { id, state: "running", startedAt }, program: Running = { record, code, controller };
+		this.programs.set(id, program);
 		const release = program.release = trackTreeWork(this.rootId);
-		this.persist(record);
-		this.hooks.changed();
-		program.done = run(update).then(
+		this.persist(record); this.hooks.changed();
+		program.done = run(res => { if (!ended(record)) { program.result = res as Running["result"]; this.viewed(); } }).then(
 			({ outcome, result, files, abandoned, aborted }) => {
 				if (abandoned) program.abandoned = true;
 				if (!ended(record)) program.result = result;
 				this.end(program, outcome, result.content, result.isError === true, files, aborted);
 			},
-			(error: unknown) => this.end(program, "failed", [{ type: "text", text: `Script failed\nOutput:\nScript error:\n${error instanceof Error ? error.message : String(error)}` }], true),
+			(e: unknown) => this.end(program, "failed", [{ type: "text", text: `Script failed\nOutput:\nScript error:\n${e instanceof Error ? e.message : String(e)}` }], true),
 		).finally(release);
 		return record;
 	}
@@ -155,36 +98,23 @@ export class Programs {
 		const exact = this.programs.get(id);
 		if (exact) return exact;
 		const matches = [...this.programs.values()].filter(({ record }) => record.id.startsWith(id));
-		if (matches.length === 0) throw new Error(`No Program matches "${id}". Use list to find Programs.`);
-		if (matches.length > 1) {
-			throw new Error(`"${id}" matches several Programs: ${matches.map(({ record }) => this.label(record)).join(", ")}. Retry with a longer ID prefix.`);
-		}
+		if (!matches.length) throw new Error(`No Program matches "${id}". Use list to find Programs.`);
+		if (matches.length > 1) throw new Error(`"${id}" matches several Programs: ${matches.map(({ record }) => this.label(record)).join(", ")}. Retry with a longer ID prefix.`);
 		return matches[0]!;
 	}
 
-	ids(): string[] {
-		return [...this.programs.keys()];
-	}
-
-	label(record: ProgramRecord): string {
-		return shortId(record.id, this.ids());
-	}
-
-	list(): ProgramRecord[] {
-		return [...this.programs.values()].map((program) => program.record).sort((a, b) => b.startedAt - a.startedAt);
-	}
+	ids = () => [...this.programs.keys()];
+	label = (r: ProgramRecord) => shortId(r.id, this.ids());
+	list = () => [...this.programs.values()].map(p => p.record).sort((a, b) => b.startedAt - a.startedAt);
+	select = (ids: string[] | undefined) => [...new Set(ids?.map(id => this.target(id)) ?? this.programs.values())];
+	running = (programs: Running[]) => programs.some(({ record }) => !ended(record));
+	onView = (fn: () => void) => (this.viewers.add(fn), () => this.viewers.delete(fn));
 
 	view(id: string): ProgramView | undefined {
-		const program = this.programs.get(id);
-		if (!program) return undefined;
-		const { record, code } = program;
-		const restored = record.content && { content: record.content, details: record.calls && { calls: record.calls }, isError: record.isError };
-		return { record, code, result: program.result ?? restored as ProgramView["result"] };
-	}
-
-	onView(listener: () => void): () => void {
-		this.viewers.add(listener);
-		return () => this.viewers.delete(listener);
+		const p = this.programs.get(id);
+		if (!p) return undefined;
+		const { record, code } = p;
+		return { record, code, result: p.result ?? (record.content && { content: record.content, details: record.calls && { calls: record.calls }, isError: record.isError } as ProgramView["result"]) };
 	}
 
 	async stop(program: Running, reason = CANCELLED_BY_OWNER): Promise<boolean> {
@@ -200,121 +130,70 @@ export class Programs {
 		return Boolean(program.aborted);
 	}
 
-	select(ids: string[] | undefined): Running[] {
-		return [...new Set(ids?.map((id) => this.target(id)) ?? this.programs.values())];
-	}
-
-	running(programs: Running[]): boolean {
-		return programs.some(({ record }) => !ended(record));
-	}
-
 	async wait(programs: Running[], timeoutSeconds: number, signal?: AbortSignal, steered?: () => boolean): Promise<ProgramWaitOutcome> {
 		const unique = programs.filter(({ record }) => !ended(record));
-		if (unique.length === 0) return { end: "nothing", running: [] };
+		if (!unique.length) return { end: "nothing", running: [] };
 		const { end, pending } = await waitFor(
-			{ waits: this.held, change: () => this.change.promise, closing: () => this.closing, notify: (text, notice) => this.hooks.notify(text, notice) },
-			unique.map(({ record }) => record.id),
-			() => unique.filter(({ record }) => !ended(record)).map(({ record }) => record),
-			timeoutSeconds,
-			signal,
-			steered,
+			{ waits: this.held, change: () => this.change.promise, closing: () => this.closing, notify: (t, n) => this.hooks.notify(t, n) },
+			unique.map(({ record }) => record.id), () => unique.filter(({ record }) => !ended(record)).map(({ record }) => record), timeoutSeconds, signal, steered,
 		);
 		return { end, running: pending };
 	}
 
 	async shutdown(): Promise<void> {
 		this.closing = true;
-		const stopped = await Promise.allSettled([...this.programs.values()].map((program) => this.stop(program, OFFLINE_RESULT)));
-		const errors = stopped.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
-		if (errors.length > 0) throw new Error(errors.map((error) => error instanceof Error ? error.message : String(error)).join("\n"));
+		throwSettled(await Promise.allSettled([...this.programs.values()].map(p => this.stop(p, OFFLINE_RESULT))));
 	}
 
 	private end(program: Running, outcome: ProgramOutcome, content: Item[], isError: boolean, files?: ProgramFiles, aborted = false): void {
 		const { record } = program;
 		if (ended(record)) return;
-		record.state = outcome;
-		record.content = content;
-		record.isError = isError;
-		program.aborted = aborted;
+		record.state = outcome; record.content = content; record.isError = isError; program.aborted = aborted;
 		const silenced = Boolean(program.silent && program.aborted);
-		if (this.closing && !silenced) {
-			if (program.aborted) record.offline = true;
-			else record.undelivered = true;
-		}
+		if (this.closing && !silenced) { if (program.aborted) record.offline = true; else record.undelivered = true; }
 		program.result = { content, details: program.result?.details, isError };
 		const { calls, fullOutputPath } = (program.result.details ?? {}) as { calls?: unknown[]; fullOutputPath?: string };
 		if (calls?.length) record.calls = calls;
-		if (files && (files.read.length > 0 || files.written.length > 0 || files.edited.length > 0)) record.files = files;
+		if (files && (files.read.length || files.written.length || files.edited.length)) record.files = files;
 		program.controller = undefined;
 		this.persist(record);
-		if (!silenced) this.notify(record, fullOutputPath);
-		const previous = this.change;
-		this.change = deferred();
-		previous.resolve();
-		this.hooks.changed();
-		this.viewed();
+		if (!silenced && !this.closing) {
+			const { text, result, images } = this.notice(record, fullOutputPath);
+			const settle = () => { delete record.undelivered; this.persist(record); };
+			if (hold(this.held, record.id, { text, result, ...(images.length && { images }), settle })) { record.undelivered = true; this.persist(record); }
+			else this.hooks.notify(text, { results: [result], ...(images.length && { images }) });
+		}
+		const prev = this.change; this.change = deferred(); prev.resolve();
+		this.hooks.changed(); this.viewed();
 	}
 
-	private viewed(): void {
-		for (const listener of this.viewers) listener();
-	}
-
-	/** `fullOutputPath` names the file with the output codemode truncated, unless the notification truncates it again. */
-	private notify(record: ProgramRecord, fullOutputPath?: string): void {
-		if (this.closing) return;
-		const { text, result, images } = this.notice(record, fullOutputPath);
-		const settle = () => {
-			delete record.undelivered;
-			this.persist(record);
-		};
-		if (hold(this.held, record.id, { text, result, ...(images.length ? { images } : {}), settle })) {
-			record.undelivered = true;
-			this.persist(record);
-		} else this.hooks.notify(text, { results: [result], ...(images.length ? { images } : {}) });
-	}
+	private viewed = () => { for (const fn of this.viewers) fn(); };
+	private persist = (r: ProgramRecord) => this.hooks.appendEntry(PROGRAM_ENTRY, r);
 
 	private notice(record: ProgramRecord, fullOutputPath?: string) {
-		const images = (record.content ?? []).filter((item): item is Extract<Item, { type: "image" }> => item.type === "image");
-		const { kept, notice, details } = boundText(textOf(record.content), "pi-agents-program-notification");
-		const id = this.label(record);
-		const header = SCRIPT_HEADER.exec(kept);
-		const text = `<${PROGRAM_RESULT_TAG} id="${id}" status="${record.state}">\n${kept}\n</${PROGRAM_RESULT_TAG}>${notice ? `\n\n${notice}` : ""}`;
-		const result = { id, status: record.state, ...(header?.[1] !== undefined && { seconds: Number(header[1]) }), body: kept.slice(header?.[0].length ?? 0), ...(notice && { notice }), ...(fullOutputPath && { fullOutputPath }), ...details };
-		return { text, result, images };
-	}
-
-	private persist(record: ProgramRecord): void {
-		this.hooks.appendEntry(PROGRAM_ENTRY, record);
+		const images = (record.content ?? []).filter((i): i is Extract<Item, { type: "image" }> => i.type === "image");
+		const { kept, notice, details } = boundText(textOf(record.content), "pi-agents-program-notification"), id = this.label(record), h = SCRIPT_HEADER.exec(kept);
+		return {
+			text: `<${PROGRAM_RESULT_TAG} id="${id}" status="${record.state}">\n${kept}\n</${PROGRAM_RESULT_TAG}>${notice ? `\n\n${notice}` : ""}`,
+			result: { id, status: record.state, ...(h?.[1] !== undefined && { seconds: Number(h[1]) }), body: kept.slice(h?.[0].length ?? 0), ...(notice && { notice }), ...(fullOutputPath && { fullOutputPath }), ...details },
+			images,
+		};
 	}
 }
 
-/**
- * Adds the files of the background Programs that ended in the entries compaction summarizes: after
- * the previous compaction's kept entries start and before `firstKeptEntryId`. Pi finds file
- * operations in the nested calls of tool results, which do not hold calls made after `run` returns.
- */
 export function addProgramFiles(
 	entries: Array<{ id: string; type: string; customType?: string; data?: unknown; firstKeptEntryId?: string }>,
 	firstKeptEntryId: string,
 	fileOps: { read: Set<string>; written: Set<string>; edited: Set<string> },
 ): void {
-	const end = entries.findIndex((entry) => entry.id === firstKeptEntryId);
-	const previous = entries.findLast((entry) => entry.type === "compaction");
-	const start = previous ? Math.max(0, entries.findIndex((entry) => entry.id === previous.firstKeptEntryId)) : 0;
-	for (const entry of entries.slice(start, end < 0 ? undefined : end)) {
-		if (entry.type !== "custom" || entry.customType !== PROGRAM_ENTRY) continue;
-		const files = (entry.data as ProgramRecord).files;
-		for (const path of files?.read ?? []) fileOps.read.add(path);
-		for (const path of files?.written ?? []) fileOps.written.add(path);
-		for (const path of files?.edited ?? []) fileOps.edited.add(path);
+	const end = entries.findIndex(e => e.id === firstKeptEntryId);
+	const prev = entries.findLast(e => e.type === "compaction");
+	const start = prev ? Math.max(0, entries.findIndex(e => e.id === prev.firstKeptEntryId)) : 0;
+	for (const e of entries.slice(start, end < 0 ? undefined : end)) {
+		if (e.type !== "custom" || e.customType !== PROGRAM_ENTRY) continue;
+		const f = (e.data as ProgramRecord).files;
+		for (const p of f?.read ?? []) fileOps.read.add(p);
+		for (const p of f?.written ?? []) fileOps.written.add(p);
+		for (const p of f?.edited ?? []) fileOps.edited.add(p);
 	}
-}
-
-export const PROGRAM_RESULT_TAG = "program-result";
-
-// The header codemode puts before a Program's output; a Program that ended before its run did has no wall time.
-export const SCRIPT_HEADER = /^Script (?:completed|failed)\n(?:Wall time ([\d.]+) seconds\n)?Output:\n/;
-
-export function programListLine(record: ProgramRecord, ids: string[]): string {
-	return `${shortId(record.id, ids)}  ${record.state}`;
 }

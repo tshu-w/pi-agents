@@ -4,26 +4,21 @@ import { delimiter, dirname, join, resolve } from 'node:path';
 const PACKAGE = '@earendil-works/pi-coding-agent';
 
 export function findExecutableOnPath(name, env = process.env, match) {
-  if (!env.PATH) return undefined;
+  if (!env.PATH) return;
   for (const dir of env.PATH.split(delimiter)) {
     const candidate = resolve(dir, name);
     try {
       accessSync(candidate, constants.X_OK);
-      // A directory passes X_OK too.
-      if (!statSync(candidate).isFile()) continue;
-      if (!match || match(candidate)) return candidate;
+      if (statSync(candidate).isFile() && (!match || match(candidate))) return candidate;
     } catch {}
   }
-  return undefined;
 }
 
 export function executableOnPath(name, current, env = process.env) {
-  const identity = name === 'pi' ? piPackage : realpathSync;
-  const missing = !existsSync(current);
-  return findExecutableOnPath(name, env, missing ? undefined : candidate => identity(candidate) === identity(current)) ?? current;
+  const id = name === 'pi' ? piPackage : realpathSync;
+  return findExecutableOnPath(name, env, existsSync(current) ? c => id(c) === id(current) : undefined) ?? current;
 }
 
-/** PATH's Pi may be a wrapper, so run it directly rather than passing it to Node. */
 export function piLaunch(cli, args, env = process.env) {
   const command = executableOnPath('pi', cli, env);
   if (command !== cli && (!existsSync(cli) || realpathSync(command) !== realpathSync(cli))) return { command, args };
@@ -32,9 +27,9 @@ export function piLaunch(cli, args, env = process.env) {
 
 export function piPackage(executable) {
   for (let dir = dirname(realpathSync(executable)); ; dir = dirname(dir)) {
-    for (const candidate of [dir, join(dir, 'lib/node_modules', PACKAGE), join(dir, 'libexec/lib/node_modules', PACKAGE)]) {
-      try { if (JSON.parse(readFileSync(join(candidate, 'package.json'), 'utf8')).name === PACKAGE) return candidate; }
-      catch (error) { if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error; }
+    for (const c of [dir, join(dir, 'lib/node_modules', PACKAGE), join(dir, 'libexec/lib/node_modules', PACKAGE)]) {
+      try { if (JSON.parse(readFileSync(join(c, 'package.json'), 'utf8')).name === PACKAGE) return c; }
+      catch (e) { if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') throw e; }
     }
     if (dirname(dir) === dir) throw new Error(`Cannot find ${PACKAGE} from ${executable}`);
   }

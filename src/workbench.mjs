@@ -1,25 +1,30 @@
 import { randomUUID } from 'node:crypto';
-import { readFileSync, watch } from 'node:fs';
+import { watch } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { styleText } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
-import { alive, attach, drain, listHosts, settledHosts, startHost } from './host/client.mjs';
-import { detachMatcher } from './host/keys.mjs';
-import { piPackage } from './pi.mjs';
 import { ensureDaemon, sendViaDaemon } from './daemon/client.mjs';
-import { openStream } from './roots/transport.mjs';
+import { alive, attach, detachMatcher, drain, listHosts, settledHosts, startHost } from './host/client.mjs';
+import { piPackage } from './pi.mjs';
 import { canonicalPath } from './roots/locks.mjs';
+import { readJsonSync, textOf } from './roots/paths.mjs';
+import { openStream } from './roots/transport.mjs';
 
-const ALT_SCREEN = '\x1b[?1049h\x1b[H\x1b[2J';
-const MAIN_SCREEN = '\x1b[?1049l';
+const ALT_SCREEN = '\x1b[?1049h\x1b[H\x1b[2J', MAIN_SCREEN = '\x1b[?1049l';
+const FAILED = ['error', 'aborted', 'length'];
+const SPINNER = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+const COMMANDS = [{ value: '/resume', label: 'resume', description: 'Open a past Session' }, { value: '/quit', label: 'quit', description: 'Exit the workbench' }];
+const GROUPS = [
+  ['attention', 'Needs attention', 'Sessions with a question for you or a reply you have not read'],
+  ['working', 'Working', 'Sessions still working; they keep running when you close the terminal'],
+  ['completed', 'Completed', 'Sessions with nothing new for you'],
+];
 
 export async function loadPi(executable) {
-  const root = piPackage(executable);
-  const load = path => import(pathToFileURL(path).href);
-  // Internal modules are the same files Pi's index loads, so their state is shared with it.
+  const root = piPackage(executable), load = p => import(pathToFileURL(p).href);
   const [tui, pi, themes, themeController, keys, logo, hints] = await Promise.all([
     load(createRequire(join(root, 'package.json')).resolve('@earendil-works/pi-tui')),
     load(join(root, 'dist/index.js')),
@@ -32,722 +37,433 @@ export async function loadPi(executable) {
   return { tui, pi, themes, themeController, keys, logo, hints };
 }
 
-function textOf(content) {
-  if (typeof content === 'string') return content;
-  return Array.isArray(content) ? content.filter(block => block?.type === 'text').map(block => block.text).join('\n') : '';
-}
-
 async function branchMessages(pi, file) {
   const entries = pi.parseSessionEntries(await readFile(file, 'utf8'));
-  // Older Sessions take Pi's current form.
   pi.migrateSessionEntries(entries);
   const byId = new Map();
   let leaf;
-  for (const entry of entries) {
-    if (typeof entry?.id !== 'string' || entry.type === 'session') continue;
-    byId.set(entry.id, entry);
-    leaf = entry;
-  }
+  for (const e of entries) if (typeof e?.id === 'string' && e.type !== 'session') { byId.set(e.id, e); leaf = e; }
   const branch = [];
-  for (let entry = leaf; entry && entry.type !== 'compaction'; entry = byId.get(entry.parentId)) branch.push(entry);
-  return branch.reverse().flatMap(entry => pi.sessionEntryToContextMessages(entry));
+  for (let e = leaf; e && e.type !== 'compaction'; e = byId.get(e.parentId)) branch.push(e);
+  return branch.reverse().flatMap(e => pi.sessionEntryToContextMessages(e));
 }
 
-function elapsed(ms) {
-  const seconds = Math.max(0, Math.floor(ms / 1000));
-  if (seconds < 60) return `${seconds}s`;
-  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, '0')}s`;
-  return `${Math.floor(seconds / 3600)}h ${String(Math.floor(seconds / 60) % 60).padStart(2, '0')}m`;
-}
+const fmtDuration = (ms, compact = false) => {
+  const s = Math.max(0, Math[compact ? 'round' : 'floor'](ms / 1000));
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return compact ? `${Math.floor(s / 60)}m` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`;
+  if (compact && s >= 86400) return `${Math.floor(s / 86400)}d`;
+  return compact ? `${Math.floor(s / 3600)}h` : `${Math.floor(s / 3600)}h ${String(Math.floor(s / 60) % 60).padStart(2, '0')}m`;
+};
 
-const FAILED = ['error', 'aborted', 'length'];
-
-/**
- * With `toUser`, a main Agent's that speaks to the user through `message_user` alone (pi-agents' `messageUser`), a finished
- * turn keeps what it said with it, after the rule; one that said nothing folds into the rule whole.
- */
 export function conversation({ tui: T, pi, themes }, messages, { outputPad, working, toUser = false }) {
-  const { theme } = themes;
-  const markdown = themes.getMarkdownTheme();
-  const view = new T.Container();
-  const isUser = message => message.role === 'user' || (message.role === 'custom' && message.customType === 'pi-agents' && message.details?.user);
-  messages = messages.filter(message => isUser(message) ? textOf(message.content).trim() : message.role !== 'custom' || message.display);
-  const hasText = message => message.content.some(part => part.type === 'text' && part.text.trim());
-  const recovered = index => {
-    for (const message of messages.slice(index + 1)) {
-      if (isUser(message)) return false;
-      if (message.role === 'assistant') return true;
-    }
-    return false;
-  };
+  const { theme } = themes, markdown = themes.getMarkdownTheme(), view = new T.Container();
+  const isUser = m => m.role === 'user' || (m.role === 'custom' && m.customType === 'pi-agents' && m.details?.user);
+  messages = messages.filter(m => isUser(m) ? textOf(m.content).trim() : m.role !== 'custom' || m.display);
+  // Precompute whether an assistant message appears after index i before the next user message (O(N)).
+  const hasLaterAssistant = new Array(messages.length).fill(false);
+  for (let i = messages.length - 1, seen = false; i >= 0; i--) {
+    hasLaterAssistant[i] = seen;
+    if (isUser(messages[i])) seen = false;
+    else if (messages[i].role === 'assistant') seen = true;
+  }
+  const hasText = m => m.content.some(p => p.type === 'text' && p.text.trim());
   const folded = new Set(), starts = new Map(), first = {};
   let last = first, texts = [], ended = true;
-  const finish = () => { for (const index of toUser ? texts : texts.slice(0, -1)) folded.add(index); texts = []; };
-  for (const [index, message] of messages.entries()) {
-    if (isUser(message) || (ended && message.role === 'custom')) {
+  const finish = () => { for (const i of toUser ? texts : texts.slice(0, -1)) folded.add(i); texts = []; };
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i];
+    if (isUser(m) || (ended && m.role === 'custom')) {
       finish();
-      last = { start: message.timestamp === undefined ? undefined : new Date(message.timestamp).getTime() };
-      starts.set(index, last);
+      starts.set(i, last = { start: m.timestamp === undefined ? undefined : new Date(m.timestamp).getTime() });
       ended = false;
-    } else if (message.role === 'assistant') {
-      ended = message.stopReason !== 'toolUse';
-      last.start ??= message.timestamp;
-      last.end = message.timestamp;
-      if (hasText(message) && (!FAILED.includes(message.stopReason) || recovered(index))) texts.push(index);
+    } else if (m.role === 'assistant') {
+      ended = m.stopReason !== 'toolUse';
+      last.start ??= m.timestamp; last.end = m.timestamp;
+      if (hasText(m) && (!FAILED.includes(m.stopReason) || hasLaterAssistant[i])) texts.push(i);
     }
   }
-  const running = working && !ended;
-  if (!running) finish();
-  const current = running ? last : undefined;
-  let turn = starts.get(0) ?? first, timed = false;
-  let steps = 0, retries = 0, notes = false, custom = false;
-  let tools = [];
+  const current = working && !ended ? last : (finish(), undefined);
+  let turn = starts.get(0) ?? first, timed = false, steps = 0, retries = 0, notes = false, custom = false, tools = [], told = [];
+
   const rule = (head, retry = '', names = []) => {
     if (!(view.children.at(-1) instanceof T.Spacer)) view.addChild(new T.Spacer(1));
-    const label = shown => theme.fg('muted', head) + retry + theme.fg('muted', shown.length ? `: ${shown.join(', ')}` : '');
+    const lbl = shown => theme.fg('muted', head) + retry + theme.fg('muted', shown.length ? `: ${shown.join(', ')}` : '');
     view.addChild({
       invalidate() {},
       render(width) {
         const inner = Math.max(0, width - 2 * outputPad), room = Math.max(0, inner - 8);
-        let text = label(names);
-        for (let count = names.length - 1; count >= 0 && T.visibleWidth(text) > room; count--) text = label([...names.slice(0, count), '…']);
-        const line = theme.fg('borderMuted', '─── ') + T.truncateToWidth(text, room) + theme.fg('borderMuted', ' ───');
-        return [' '.repeat(Math.min(outputPad, width)) + T.truncateToWidth(line, inner)];
+        let text = lbl(names);
+        for (let n = names.length - 1; n >= 0 && T.visibleWidth(text) > room; n--) text = lbl([...names.slice(0, n), '…']);
+        return [' '.repeat(Math.min(outputPad, width)) + T.truncateToWidth(theme.fg('borderMuted', '─── ') + T.truncateToWidth(text, room) + theme.fg('borderMuted', ' ───'), inner)];
       },
     });
   };
   const fold = () => {
     if (!steps && !retries && !notes) return;
     let head = steps ? `${steps} step${steps > 1 ? 's' : ''}` : '';
-    if (!timed && turn !== current && turn.start !== undefined && turn.end !== undefined) {
-      head = [`Worked for ${elapsed(turn.end - turn.start)}`, head].filter(Boolean).join(', ');
-    }
+    if (!timed && turn !== current && turn.start !== undefined && turn.end !== undefined) head = [`Worked for ${fmtDuration(turn.end - turn.start)}`, head].filter(Boolean).join(', ');
     timed = true;
     const retry = retries ? theme.fg('muted', head ? ', ' : '') + theme.fg('warning', `${retries} ${retries > 1 ? 'retries' : 'retry'}`) : '';
     rule(head, retry, [...new Set(tools), ...(custom ? ['messages'] : [])]);
-    steps = retries = 0;
-    notes = custom = false;
-    tools = [];
+    steps = retries = 0; notes = custom = false; tools = [];
   };
-  // What a turn said through message_user, after its rule, which covers the whole turn.
-  let told = [];
-  const endTurn = () => {
-    fold();
-    for (const component of told) view.addChild(component);
-    told = [];
-  };
-  for (const [index, message] of messages.entries()) {
-    if (starts.has(index)) {
-      endTurn();
-      turn = starts.get(index);
-      timed = false;
-    }
-    if (isUser(message)) {
-      view.addChild(new T.Spacer(1));
-      view.addChild(new pi.UserMessageComponent(textOf(message.content).trim(), markdown, outputPad));
-    } else if (message.role === 'assistant') {
-      const content = message.content.filter(part => part.type === 'text' && part.text.trim());
-      const failed = FAILED.includes(message.stopReason);
-      const retried = failed && recovered(index);
-      const calls = message.content.flatMap(part => part.type === 'toolCall' && !(toUser && part.name === 'message_user') ? [part.name] : []);
-      if (folded.has(index)) notes = true;
+  const endTurn = () => { fold(); for (const c of told) view.addChild(c); told = []; };
+
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i];
+    if (starts.has(i)) { endTurn(); turn = starts.get(i); timed = false; }
+    if (isUser(m)) { view.addChild(new T.Spacer(1)); view.addChild(new pi.UserMessageComponent(textOf(m.content).trim(), markdown, outputPad)); }
+    else if (m.role === 'assistant') {
+      const content = m.content.filter(p => p.type === 'text' && p.text.trim());
+      const failed = FAILED.includes(m.stopReason), retried = failed && hasLaterAssistant[i];
+      const calls = m.content.flatMap(p => p.type === 'toolCall' && !(toUser && p.name === 'message_user') ? [p.name] : []);
+      if (folded.has(i)) notes = true;
       else if (content.length || (failed && !retried)) {
         fold();
-        const shown = retried ? { ...message, content, stopReason: 'stop', errorMessage: undefined } : { ...message, content };
-        view.addChild(new pi.AssistantMessageComponent(shown, true, markdown, undefined, outputPad));
+        view.addChild(new pi.AssistantMessageComponent(retried ? { ...m, content, stopReason: 'stop', errorMessage: undefined } : { ...m, content }, true, markdown, undefined, outputPad));
       }
       if (retried) retries++;
-      steps += calls.length;
-      tools.push(...calls);
-    } else if (toUser && message.role === 'toolResult' && message.toolName === 'message_user' && !message.isError && typeof message.details?.toUser?.text === 'string') {
-      told.push(new pi.AssistantMessageComponent({ role: 'assistant', content: [{ type: 'text', text: message.details.toUser.text }], stopReason: 'stop', timestamp: message.timestamp }, true, markdown, undefined, outputPad));
-    } else if (message.role === 'branchSummary') {
-      endTurn();
-      rule('Branch summary');
-    } else if (message.role === 'custom') {
-      steps++;
-      custom = true;
-    }
+      steps += calls.length; tools.push(...calls);
+    } else if (toUser && m.role === 'toolResult' && m.toolName === 'message_user' && !m.isError && typeof m.details?.toUser?.text === 'string') {
+      told.push(new pi.AssistantMessageComponent({ role: 'assistant', content: [{ type: 'text', text: m.details.toUser.text }], stopReason: 'stop', timestamp: m.timestamp }, true, markdown, undefined, outputPad));
+    } else if (m.role === 'branchSummary') { endTurn(); rule('Branch summary'); }
+    else if (m.role === 'custom') { steps++; custom = true; }
   }
   endTurn();
   if (!view.children.length) view.addChild(new T.Text(theme.fg('dim', 'No messages yet.'), 1, 1));
   return view;
 }
 
-function age(ms) {
-  const seconds = Math.max(0, Math.round((Date.now() - ms) / 1000));
-  if (seconds < 60) return `${seconds}s`;
-  if (seconds < 3600) return `${Math.floor(seconds / 60)}m`;
-  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h`;
-  return `${Math.floor(seconds / 86400)}d`;
-}
+const timeOf = s => Math.max(s.finishedAt ?? 0, Date.parse(s.updatedAt ?? '') || 0);
+const labelOf = s => s.name || s.title || s.id.slice(0, 8);
+const named = s => `"${labelOf(s)}"`;
+const stateOf = s => (s.attention || s.status === 'blocked') ? 'attention' : (s.status === 'working' || s.agents > 0) ? 'working' : 'completed';
 
-const time = session => Math.max(session.finishedAt ?? 0, Date.parse(session.updatedAt ?? '') || 0);
-const label = session => session.name || session.title || session.id.slice(0, 8);
-const named = session => `"${label(session)}"`;
-const COMMANDS = [
-  { value: '/resume', label: 'resume', description: 'Open a past Session' },
-  { value: '/quit', label: 'quit', description: 'Exit the workbench' },
-];
-const PREVIEW_REFRESH_MS = 1000;
-const SPINNER = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
-const GROUPS = [
-  ['attention', 'Needs attention', 'Sessions with a question for you or a reply you have not read'],
-  ['working', 'Working', 'Sessions still working; they keep running when you close the terminal'],
-  ['completed', 'Completed', 'Sessions with nothing new for you'],
-];
-
-function stateOf(session) {
-  if (session.attention || session.status === 'blocked') return 'attention';
-  return session.status === 'working' || session.agents > 0 ? 'working' : 'completed';
-}
-
-/**
- * @param {{ pi: string, paths: ReturnType<typeof import('./roots/paths.mjs').statePaths>, sessionDir: string }} options
- */
 export async function workbench({ pi: executable, paths, sessionDir }) {
   const modules = await loadPi(executable);
-  const { tui: T, pi, themes, themeController, keys, logo, hints } = modules;
-  const { theme } = themes;
-  const agentDir = pi.getAgentDir();
-  const settings = pi.SettingsManager.create(process.cwd(), agentDir);
-  // Whether main Agents speak to the user through `message_user` alone (pi-agents' `messageUser`).
-  const messageUser = (() => {
-    try { return JSON.parse(readFileSync(join(agentDir, 'settings.json'), 'utf8').replace(/^\uFEFF/, ''))['pi-agents']?.messageUser === true; }
-    catch { return false; }
-  })();
+  const { tui: T, pi, themes, themeController, keys, logo, hints } = modules, { theme } = themes;
+  const agentDir = pi.getAgentDir(), settings = pi.SettingsManager.create(process.cwd(), agentDir);
+  let messageUser = false;
+  try { messageUser = readJsonSync(join(agentDir, 'settings.json'), {}, true)?.['pi-agents']?.messageUser === true; } catch {}
   themes.initTheme(settings.getTheme());
   T.setCapabilityOverrides(settings.getTerminalCapabilityOverrides());
   const keybindings = keys.KeybindingsManager.create(agentDir);
   T.setKeybindings(keybindings);
   const detach = hints.keyText('app.suspend'), isDetach = detachMatcher(T, keybindings);
-
-  const terminal = new T.ProcessTerminal();
-  const ui = new T.TuiMainScreen(terminal);
+  const terminal = new T.ProcessTerminal(), ui = new T.TuiMainScreen(terminal);
   const themeSync = new themeController.InteractiveThemeController(ui, {
-    getSettingsManager: () => settings,
-    showError: message => say(message, 'error'),
-    onChanged: () => ui.requestRender(true),
+    getSettingsManager: () => settings, showError: m => say(m, 'error'), onChanged: () => ui.requestRender(true),
   });
-  const env = Object.fromEntries(Object.entries(process.env).filter(entry => entry[1] !== undefined));
-  let sessions = [], stream, connected = false, quitting = false;
-  let selectedKey, top = 0, notice, modal, pane, picked, lastCtrlC = 0, finish;
-  let mode = { kind: 'list' };
+  const env = Object.fromEntries(Object.entries(process.env).filter(e => e[1] !== undefined));
+  let sessions = [], stream, connected = false, quitting = false, layout, selectedKey, top = 0, notice, modal, pane, picked, lastCtrlC = 0, finish, mode = { kind: 'list' }, previewToken = 0;
   const sending = new Map();
+  const trunc = (l, w) => T.truncateToWidth(l, w);
 
-  function mention(session) {
-    if (session.name && !/\s/.test(session.name)) return session.name;
-    for (let length = 8; length < session.id.length; length++) {
-      const prefix = session.id.slice(0, length);
-      if (!sessions.some(other => other.id !== session.id && other.id.startsWith(prefix))) return prefix;
-    }
-    return session.id;
-  }
+  const mention = s => {
+    if (s.name && !/\s/.test(s.name)) return s.name;
+    for (let n = 8; n < s.id.length; n++) { const p = s.id.slice(0, n); if (!sessions.some(o => o.id !== s.id && o.id.startsWith(p))) return p; }
+    return s.id;
+  };
+  const say = (text, color = 'dim') => { notice = text && theme.fg(color, `${{ warning: 'Warning: ', error: 'Error: ' }[color] ?? ''}${text}`); ui.requestRender(); };
 
-  const PREFIXES = { warning: 'Warning: ', error: 'Error: ' };
-  function say(text, color = 'dim') {
-    notice = text && theme.fg(color, `${PREFIXES[color] ?? ''}${text}`);
-    ui.requestRender();
-  }
-
-  let layout;
   function rows() {
     if (layout?.sessions === sessions) return layout;
-    const list = [];
-    const sorted = sessions.map(session => ({ session, time: time(session) })).sort((a, b) => b.time - a.time).map(entry => entry.session);
+    const list = [], sorted = sessions.map(s => ({ s, t: timeOf(s) })).sort((a, b) => b.t - a.t).map(e => e.s);
     for (const [state, title, note] of GROUPS) {
-      const members = sorted.filter(session => stateOf(session) === state).sort((a, b) => !a.main - !b.main);
+      const members = sorted.filter(s => stateOf(s) === state).sort((a, b) => !a.main - !b.main);
       if (list.length) list.push({ gap: true });
       list.push({ header: title });
       if (!members.length) list.push({ note });
       for (const session of members) list.push({ key: session.id, session });
     }
-    layout = { sessions, list, choices: list.filter(row => row.key) };
-    return layout;
+    return layout = { sessions, list, choices: list.filter(r => r.key) };
   }
-
   const selectable = () => rows().choices;
-  function selected() {
-    const choices = selectable();
-    return choices.find(row => row.key === selectedKey) ?? choices[0];
-  }
-
-  function move(step) {
-    const choices = selectable();
-    if (!choices.length) return;
-    const index = Math.max(0, choices.findIndex(row => row.key === selected()?.key));
-    selectedKey = choices[Math.min(choices.length - 1, Math.max(0, index + step))].key;
+  const selected = () => { const c = selectable(); return c.find(r => r.key === selectedKey) ?? c[0]; };
+  const move = step => {
+    const c = selectable(); if (!c.length) return;
+    selectedKey = c[Math.min(c.length - 1, Math.max(0, Math.max(0, c.findIndex(r => r.key === selected()?.key)) + step))].key;
     ui.requestRender();
+  };
+  const selectNeighbor = id => {
+    const c = selectable(), i = c.findIndex(r => r.key === id);
+    selectedKey = (c[i + 1] ?? c[i - 1])?.key;
+  };
+
+  function renderRow({ session: s }, isSel, w) {
+    const icon = s.status === 'working' ? theme.fg('accent', SPINNER[Math.floor(Date.now() / 80) % SPINNER.length])
+      : s.status === 'unknown' ? theme.fg('dim', '?')
+      : s.status === 'blocked' ? theme.fg('warning', '●')
+      : theme.fg(s.attention === 'failed' ? 'error' : s.attention === 'done' ? 'success' : 'dim', s.running ? '●' : '○');
+    let act = s.status === 'working' ? (s.tool ? `running ${s.tool}` : 'working')
+      : s.status === 'blocked' ? 'waiting for your answer'
+      : s.status === 'unknown' ? 'running outside the workbench' : s.reply ?? '';
+    if (s.agents > 0) act += `${act ? ' · ' : ''}${s.agents} ${s.agents === 1 ? 'agent' : 'agents'} running`;
+    const nw = Math.min(32, Math.max(12, Math.floor(w * 0.3))), fitted = T.truncateToWidth(labelOf(s), nw, '…', true);
+    const name = s.main ? theme.fg('accent', fitted) : fitted;
+    const right = theme.fg('dim', `  ${fmtDuration(Date.now() - timeOf(s), true).padStart(3)}`);
+    const room = w - 6 - nw - T.visibleWidth(right);
+    return trunc(`${isSel ? theme.fg('accent', theme.bold('❯ ')) : '  '}${icon} ${isSel ? theme.bold(name) : name}  ${room > 0 ? T.truncateToWidth(theme.fg('muted', act), room, '…', true) : ''}${right}`, w);
   }
 
-  function icon(session) {
-    if (session.status === 'working') return theme.fg('accent', SPINNER[Math.floor(Date.now() / 80) % SPINNER.length]);
-    if (session.status === 'unknown') return theme.fg('dim', '?');
-    if (session.status === 'blocked') return theme.fg('warning', '●');
-    const shape = session.running ? '●' : '○';
-    if (session.attention === 'failed') return theme.fg('error', shape);
-    if (session.attention === 'done') return theme.fg('success', shape);
-    return theme.fg('dim', shape);
-  }
-
-  function activity(session) {
-    let text = session.status === 'working' ? (session.tool ? `running ${session.tool}` : 'working')
-      : session.status === 'blocked' ? 'waiting for your answer'
-      : session.status === 'unknown' ? 'running outside the workbench' : session.reply ?? '';
-    if (session.agents > 0) text += `${text ? ' · ' : ''}${session.agents} ${session.agents === 1 ? 'agent' : 'agents'} running`;
-    return theme.fg('muted', text);
-  }
-
-  function renderRow(row, isSelected, width) {
-    const pointer = isSelected ? theme.fg('accent', theme.bold('❯ ')) : '  ';
-    const { session } = row;
-    const nameWidth = Math.min(32, Math.max(12, Math.floor(width * 0.3)));
-    const fitted = T.truncateToWidth(label(session), nameWidth, '…', true);
-    const name = session.main ? theme.fg('accent', fitted) : fitted;
-    const right = theme.fg('dim', `  ${age(time(session)).padStart(3)}`);
-    const room = width - 4 - nameWidth - 2 - T.visibleWidth(right);
-    const middle = room > 0 ? T.truncateToWidth(activity(session), room, '…', true) : '';
-    return truncate(`${pointer}${icon(session)} ${isSelected ? theme.bold(name) : name}  ${middle}${right}`, width);
-  }
-
-  function header(width) {
-    const counts = GROUPS.map(([state, title]) => `${sessions.filter(session => stateOf(session) === state).length} ${title.toLowerCase()}`).join(' · ');
+  function header(w) {
+    const counts = GROUPS.map(([st, t]) => `${sessions.filter(s => stateOf(s) === st).length} ${t.toLowerCase()}`).join(' · ');
     const title = `${theme.bold('Pi Agents')}${theme.fg('dim', ` · ${connected ? counts : 'connecting…'}`)}`;
-    const keys = pane ? [
+    const k = pane ? [
       hints.keyHint('app.tools.expand', 'attach'),
-      hints.rawKeyHint(['lineUp', 'halfPageUp', 'pageUp', 'lineDown', 'halfPageDown', 'pageDown']
-        .map(name => hints.keyText(`tui.altScreen.${name}`)).filter(Boolean).join('/'), 'scroll'),
+      hints.rawKeyHint(['lineUp', 'halfPageUp', 'pageUp', 'lineDown', 'halfPageDown', 'pageDown'].map(n => hints.keyText(`tui.altScreen.${n}`)).filter(Boolean).join('/'), 'scroll'),
       hints.rawKeyHint([detach, hints.keyText('tui.select.cancel')].filter(Boolean).join('/'), 'close'),
-    ].join(theme.fg('muted', ' · ')) : [
-      hints.keyHint('tui.select.confirm', 'attach'),
-      hints.keyHint('app.suspend', 'quit'),
-      hints.rawKeyHint('space', 'preview'),
-      hints.rawKeyHint('ctrl+x', 'stop'),
-      hints.keyHint('app.session.delete', 'remove'),
-      hints.rawKeyHint('@', 'message'),
-      hints.rawKeyHint('/', 'commands'),
-    ].join(theme.fg('muted', ' · '));
-    const [first, second] = logo.supportsPiLogo() ? logo.piLogoLines().map(line => `${line} `) : [`${logo.piWordmark()} `, ''];
-    return [truncate(` ${first}${title}`, width), truncate(` ${second}${keys}`, width)];
+    ] : [
+      hints.keyHint('tui.select.confirm', 'attach'), hints.keyHint('app.suspend', 'quit'), hints.rawKeyHint('space', 'preview'),
+      hints.rawKeyHint('ctrl+x', 'stop'), hints.keyHint('app.session.delete', 'remove'), hints.rawKeyHint('@', 'message'), hints.rawKeyHint('/', 'commands'),
+    ];
+    const [first, second] = logo.supportsPiLogo() ? logo.piLogoLines().map(l => `${l} `) : [`${logo.piWordmark()} `, ''];
+    return [trunc(` ${first}${title}`, w), trunc(` ${second}${k.join(theme.fg('muted', ' · '))}`, w)];
   }
-
-  const truncate = (line, width) => T.truncateToWidth(line, width);
 
   const editor = new T.Editor(ui, themes.getEditorTheme());
   editor.focused = true;
-  editor.onSubmit = text => {
-    void submit(text.trim());
-    if (pane) editor.setText(pane.mention);
-  };
+  editor.onSubmit = text => { void submit(text.trim()); if (pane) editor.setText(pane.mention); };
   editor.setAutocompleteProvider({
-    async getSuggestions(lines, cursorLine, cursorCol) {
-      const before = cursorLine === 0 ? lines[0].slice(0, cursorCol) : '';
+    async getSuggestions(lines, line, col) {
+      const before = line === 0 ? lines[0].slice(0, col) : '';
       if (!/^\/\S*$/.test(before)) return null;
-      const items = COMMANDS.filter(item => item.value.startsWith(before));
+      const items = COMMANDS.filter(i => i.value.startsWith(before));
       return items.length ? { items, prefix: before } : null;
     },
-    applyCompletion(lines, cursorLine, cursorCol, item, prefix) {
-      const start = cursorCol - prefix.length;
-      const text = `${item.value} `;
-      return { lines: lines.with(cursorLine, lines[cursorLine].slice(0, start) + text + lines[cursorLine].slice(cursorCol)), cursorLine, cursorCol: start + text.length };
+    applyCompletion(lines, line, col, item, prefix) {
+      const start = col - prefix.length, text = `${item.value} `;
+      return { lines: lines.with(line, lines[line].slice(0, start) + text + lines[line].slice(col)), cursorLine: line, cursorCol: start + text.length };
     },
   });
 
   const root = {
-    invalidate() {
-      editor.invalidate();
-      pane?.invalidate();
-    },
-    render(width) {
-      if (modal) return modal.render(width);
-      const lines = ['', ...header(width), ''];
-      const input = ['', notice ? truncate(` ${notice}`, width) : '', ...editor.render(width)];
-      const { list } = rows();
+    invalidate() { editor.invalidate(); pane?.invalidate(); },
+    render(w) {
+      if (modal) return modal.render(w);
+      const lines = ['', ...header(w), ''], input = ['', notice ? trunc(` ${notice}`, w) : '', ...editor.render(w)], { list } = rows();
       const space = terminal.rows - lines.length - input.length;
-      const preview = pane?.render(width, Math.max(5, space - Math.min(list.length, Math.floor(space / 3)))) ?? [];
-      const current = selected()?.key;
-      const height = Math.max(3, terminal.rows - lines.length - preview.length - input.length);
-      const index = Math.max(0, list.findIndex(row => row.key === current));
-      const anchor = list[index - 1]?.header ? index - 1 : index;
-      if (anchor < top || index >= top + height) top = anchor - Math.floor(height / 2);
-      top = Math.max(0, Math.min(top, list.length - height));
-      const visible = list.slice(top, top + height);
-      for (const row of visible) {
-        lines.push(row.gap ? '' : row.header ? truncate(theme.bold(row.header), width)
-          : row.note ? truncate(theme.fg('dim', `  ${row.note}`), width)
-            : renderRow(row, row.key === current, width));
-      }
-      lines.push(...preview, ...Array(height - visible.length).fill(''), ...input);
-      return lines;
+      const prev = pane?.render(w, Math.max(5, space - Math.min(list.length, Math.floor(space / 3)))) ?? [];
+      const cur = selected()?.key, h = Math.max(3, terminal.rows - lines.length - prev.length - input.length);
+      const idx = Math.max(0, list.findIndex(r => r.key === cur)), anchor = list[idx - 1]?.header ? idx - 1 : idx;
+      if (anchor < top || idx >= top + h) top = anchor - Math.floor(h / 2);
+      top = Math.max(0, Math.min(top, list.length - h));
+      const vis = list.slice(top, top + h);
+      for (const r of vis) lines.push(r.gap ? '' : r.header ? trunc(theme.bold(r.header), w) : r.note ? trunc(theme.fg('dim', `  ${r.note}`), w) : renderRow(r, r.key === cur, w));
+      return [...lines, ...prev, ...Array(h - vis.length).fill(''), ...input];
     },
     handleInput(data) {
       const empty = ['', pane?.mention].includes(editor.getText());
       if (isDetach(data)) return void (pane ? pane.close() : quit());
-      if (mode.kind !== 'list') return;
-      if (pane?.handleInput(data, empty)) return;
+      if (mode.kind !== 'list' || pane?.handleInput(data, empty)) return;
       if (keybindings.matches(data, 'app.clear')) {
         if (!empty) return editor.setText(pane?.mention ?? '');
         if (Date.now() - lastCtrlC < 1000) return void quit();
-        lastCtrlC = Date.now();
-        return say(`Press ${hints.keyText('app.clear')} again to quit`);
+        lastCtrlC = Date.now(); return say(`Press ${hints.keyText('app.clear')} again to quit`);
       }
-      if (T.matchesKey(data, 'ctrl+x')) return interrupt();
+      if (T.matchesKey(data, 'ctrl+x')) {
+        const s = selected()?.session;
+        if (!['working', 'blocked'].includes(s?.status) || !stream) return say('The selected Session is not working.', 'warning');
+        stream.send({ type: 'interrupt', id: s.id }); return say(`Stopping ${named(s)}…`);
+      }
       if (empty && keybindings.matches(data, 'app.session.delete')) return void remove(selected()?.session);
-      if (pane) {
-        const before = editor.getText();
-        editor.handleInput(data);
-        if (pane && !editor.getText().startsWith(pane.mention)) editor.setText(before);
-        return;
-      }
+      if (pane) { const before = editor.getText(); editor.handleInput(data); if (pane && !editor.getText().startsWith(pane.mention)) editor.setText(before); return; }
       if (empty && keybindings.matches(data, 'tui.select.cancel')) return void quit();
       if (empty && keybindings.matches(data, 'tui.select.up')) return move(-1);
       if (empty && keybindings.matches(data, 'tui.select.down')) return move(1);
-      if (empty && keybindings.matches(data, 'tui.select.confirm')) return void open(selected());
+      if (empty && keybindings.matches(data, 'tui.select.confirm')) return void (selected() && openSession(selected().session));
       if (empty && T.matchesKey(data, 'space')) return void preview(selected()?.session);
-      if (empty && data === '@') return pick(session => {
-        picked = { session, mention: `@${mention(session)} ` };
-        if (sessions.some(other => other.id === session.id)) selectedKey = session.id;
+      if (empty && data === '@') return pick(s => {
+        picked = { session: s, mention: `@${mention(s)} ` };
+        if (sessions.some(o => o.id === s.id)) selectedKey = s.id;
         editor.setText(picked.mention);
       });
       editor.handleInput(data);
     },
   };
 
-  function showModal(component) {
-    modal = component;
-    ui.setFocus(component);
-    ui.requestRender(true);
-  }
-  function closeModal() {
-    modal = undefined;
-    ui.setFocus(root);
-    ui.requestRender(true);
-  }
-
   async function connect() {
     while (!quitting) {
       try {
         await ensureDaemon(paths, { sessionDir });
         stream = await openStream(paths.daemon, { action: 'stream', role: 'workbench' }, {
-          onMessage(message) {
-            if (message?.type !== 'sessions' || !Array.isArray(message.sessions)) return;
-            sessions = message.sessions;
-            pane?.sync();
-            ui.requestRender();
-          },
-          onClose() {
-            stream = undefined;
-            connected = false;
-            ui.requestRender();
-            if (!quitting) void connect();
-          },
+          onMessage: m => { if (m?.type === 'sessions' && Array.isArray(m.sessions)) { sessions = m.sessions; pane?.sync(); ui.requestRender(); } },
+          onClose: () => { stream = undefined; connected = false; ui.requestRender(); if (!quitting) void connect(); },
         });
-        connected = true;
-        ui.requestRender();
-        return;
-      } catch (error) {
-        say(`Cannot reach the daemon: ${error.message}`, 'error');
-        await delay(1000);
-      }
+        connected = true; ui.requestRender(); return;
+      } catch (e) { say(`Cannot reach the daemon: ${e.message}`, 'error'); await delay(1000); }
     }
   }
 
   async function attachTo(socket, id) {
-    mode = { kind: 'attached', id };
-    ui.stop();
-    let result;
-    // The list reads the terminal again at once, and skips late key releases itself.
-    try { result = await attach(socket, { isDetach, drainInput: false }); }
-    finally {
-      process.stdout.write(ALT_SCREEN);
-      ui.start();
-      ui.requestRender(true);
-    }
-    if (result.reason === 'exited') say('Pi exited.');
-    else if (result.reason === 'closed') say(`The host stopped unexpectedly. See ${paths.hostLog}`, 'error');
-    else if (result.reason === 'takeover') say('Attached in another terminal.');
-    else say('');
+    mode = { kind: 'attached', id }; ui.stop();
+    let res;
+    try { res = await attach(socket, { isDetach, drainInput: false }); }
+    finally { process.stdout.write(ALT_SCREEN); ui.start(); ui.requestRender(true); }
+    say(res.reason === 'exited' ? 'Pi exited.' : res.reason === 'closed' ? `The host stopped unexpectedly. See ${paths.hostLog}` : res.reason === 'takeover' ? 'Attached in another terminal.' : '', res.reason === 'closed' ? 'error' : 'dim');
   }
 
-  async function openSession(session) {
+  async function openSession(s) {
     if (mode.kind !== 'list') return;
-    mode = { kind: 'opening', id: session.id };
-    stream?.send({ type: 'show', id: session.id });
+    mode = { kind: 'opening', id: s.id };
+    stream?.send({ type: 'show', id: s.id });
     try {
-      await sending.get(session.id);
-      const running = host => host.session?.id === session.id;
-      const hosted = (await settledHosts(paths, running)).find(running);
-      if (hosted) return await attachTo(hosted.socket, session.id);
-      if (session.running || session.status === 'unknown') {
-        return say(`${named(session)} runs outside a host; attach it after it exits.`, 'warning');
-      }
-      say(`Starting ${named(session)}…`);
-      const socket = await startHost(paths, {
-        pi: executable, args: ['--session', session.sessionFile], cwd: session.cwd,
-        cols: process.stdout.columns, rows: process.stdout.rows, waitForTerminal: true,
-      });
-      await attachTo(socket, session.id);
-    } catch (error) { say(error.message, 'error'); }
-    finally { mode = { kind: 'list' }; }
+      await sending.get(s.id);
+      const match = h => h.session?.id === s.id, hosted = (await settledHosts(paths, match)).find(match);
+      if (hosted) return await attachTo(hosted.socket, s.id);
+      if (s.running || s.status === 'unknown') return say(`${named(s)} runs outside a host; attach it after it exits.`, 'warning');
+      say(`Starting ${named(s)}…`);
+      await attachTo(await startHost(paths, { pi: executable, args: ['--session', s.sessionFile], cwd: s.cwd, cols: process.stdout.columns, rows: process.stdout.rows, waitForTerminal: true }), s.id);
+    } catch (e) { say(e.message, 'error'); } finally { mode = { kind: 'list' }; }
   }
 
-  async function open(row) {
-    if (row) await openSession(row.session);
-  }
-
-  function interrupt() {
-    const session = selected()?.session;
-    if (!['working', 'blocked'].includes(session?.status) || !stream) return say('The selected Session is not working.', 'warning');
-    stream.send({ type: 'interrupt', id: session.id });
-    say(`Stopping ${named(session)}…`);
-  }
-
-  /**
-   * Removes a Session from the list; `/resume` brings it back. An idle Session in a host no terminal
-   * is attached to quits first, as Pi does on SIGTERM; any other running Session always stays listed.
-   */
-  async function remove(session) {
-    if (!session || !stream) return;
-    if (session.running) {
-      const host = session.status === 'idle' && (await listHosts(paths)).find(host => host.session?.id === session.id);
-      if (!host || host.attached) return say(`Quit ${named(session)} before removing it.`, 'warning');
-      say(`Quitting ${named(session)}…`);
+  async function remove(s) {
+    if (!s || !stream) return;
+    if (s.running) {
+      const host = s.status === 'idle' && (await listHosts(paths)).find(h => h.session?.id === s.id);
+      if (!host || host.attached) return say(`Quit ${named(s)} before removing it.`, 'warning');
+      say(`Quitting ${named(s)}…`);
       process.kill(host.pid, 'SIGTERM');
-      for (let wait = 0; alive(host.pid); wait += 100) {
-        if (wait >= 5000) return say(`${named(session)} did not quit; attach it to see why.`, 'warning');
-        await delay(100);
-      }
-    } else if (session.status !== 'idle') return say(`Quit ${named(session)} before removing it.`, 'warning');
+      for (let w = 0; alive(host.pid); w += 100) { if (w >= 5000) return say(`${named(s)} did not quit; attach it to see why.`, 'warning'); await delay(100); }
+    } else if (s.status !== 'idle') return say(`Quit ${named(s)} before removing it.`, 'warning');
     if (!stream) return;
-    stream.send({ type: 'hide', id: session.id });
-    const choices = selectable();
-    const index = choices.findIndex(row => row.key === session.id);
-    selectedKey = (choices[index + 1] ?? choices[index - 1])?.key;
-    sessions = sessions.filter(other => other.id !== session.id);
-    if (pane?.session.id === session.id) pane.close();
-    say(`Removed ${named(session)}; /resume brings it back.`);
+    stream.send({ type: 'hide', id: s.id });
+    selectNeighbor(s.id);
+    sessions = sessions.filter(o => o.id !== s.id);
+    if (pane?.session.id === s.id) pane.close();
+    say(`Removed ${named(s)}; /resume brings it back.`);
   }
 
-  let previewToken = 0;
   async function preview(session) {
     if (!session?.sessionFile) return;
-    const token = ++previewToken;
-    // The finished turn the shown messages include: Pi writes a turn to the file before reporting it.
-    const finishedAt = () => sessions.find(other => other.id === session.id)?.finishedAt;
+    const token = ++previewToken, finishedAt = () => sessions.find(o => o.id === session.id)?.finishedAt;
     let messages, shownAt = finishedAt();
-    try { messages = await branchMessages(pi, session.sessionFile); }
-    catch (error) {
-      if (token !== previewToken) return;
-      return say(error.message, 'error');
-    }
-    if (token !== previewToken || quitting || mode.kind !== 'list' || !sessions.some(other => other.id === session.id)) return;
+    try { messages = await branchMessages(pi, session.sessionFile); } catch (e) { if (token === previewToken) say(e.message, 'error'); return; }
+    if (token !== previewToken || quitting || mode.kind !== 'list' || !sessions.some(o => o.id === session.id)) return;
     pane?.close();
     selectedKey = session.id;
-    const working = () => ['working', 'blocked'].includes(sessions.find(other => other.id === session.id)?.status ?? session.status);
-    let busy = working();
+    const isWorking = () => ['working', 'blocked'].includes(sessions.find(o => o.id === session.id)?.status ?? session.status);
+    let busy = isWorking(), viewport, scroll = 0, page = 1, timer, reading, stale, closed, scrolled, hideBar;
     const show = () => conversation(modules, messages, { outputPad: settings.getOutputPad(), working: busy, toUser: messageUser && !!session.main });
     let body = show();
-    let viewport;
     const border = themes.getEditorTheme().borderColor;
-    let scroll = 0, page = 1, timer, reading, stale, closed, scrolled, hideBar;
-    // Pi appends each finished message to the file, so the preview follows the Session as it works.
-    const changed = () => {
-      if (!timer) timer = setTimeout(refresh, PREVIEW_REFRESH_MS);
-      else if (reading) stale = true;
-    };
+    const changed = () => { if (!timer) timer = setTimeout(refresh, 1000); else if (reading) stale = true; };
     const refresh = async () => {
-      reading = true;
-      const at = finishedAt();
-      let latest;
-      try { latest = await branchMessages(pi, session.sessionFile); }
-      catch (error) { say(error.message, 'error'); }
-      reading = false;
-      timer = undefined;
+      reading = true; const at = finishedAt(); let latest;
+      try { latest = await branchMessages(pi, session.sessionFile); } catch (e) { say(e.message, 'error'); }
+      reading = false; timer = undefined;
       if (closed) return;
-      if (latest) {
-        messages = latest;
-        shownAt = at;
-        body = show();
-        ui.requestRender();
-      }
-      if (stale) {
-        stale = false;
-        changed();
-      }
+      if (latest) { messages = latest; shownAt = at; body = show(); ui.requestRender(); }
+      if (stale) { stale = false; changed(); }
     };
     const watcher = watch(session.sessionFile, changed);
     const close = () => {
-      closed = true;
-      watcher.close();
-      const current = sessions.find(other => other.id === session.id);
-      if (stream && current?.attention && current.finishedAt === shownAt) {
+      closed = true; watcher.close();
+      const cur = sessions.find(o => o.id === session.id);
+      if (stream && cur?.attention && cur.finishedAt === shownAt) {
         stream.send({ type: 'see', id: session.id, at: shownAt });
-        const seen = { ...current, attention: undefined };
-        if (stateOf(seen) !== stateOf(current)) {
-          const choices = selectable();
-          const index = choices.findIndex(row => row.key === session.id);
-          selectedKey = (choices[index + 1] ?? choices[index - 1])?.key;
-        }
-        sessions = sessions.map(other => other === current ? seen : other);
+        const seen = { ...cur, attention: undefined };
+        if (stateOf(seen) !== stateOf(cur)) selectNeighbor(session.id);
+        sessions = sessions.map(o => o === cur ? seen : o);
       }
-      clearTimeout(timer);
-      clearTimeout(hideBar);
+      clearTimeout(timer); clearTimeout(hideBar);
       if (editor.getText() === pane?.mention) editor.setText('');
-      pane = undefined;
-      ui.requestRender(true);
+      pane = undefined; ui.requestRender(true);
     };
     pane = {
-      session,
-      mention: `@${mention(session)} `,
-      close,
-      // A turn reported after the shown messages were read: they may already include it.
-      sync() {
-        if (finishedAt() === shownAt) return;
-        if (reading) stale = true;
-        else {
-          clearTimeout(timer);
-          timer = setTimeout(refresh);
-        }
-      },
+      session, mention: `@${mention(session)} `, close,
+      sync() { if (finishedAt() !== shownAt) { if (reading) stale = true; else { clearTimeout(timer); timer = setTimeout(refresh); } } },
       invalidate() { viewport = undefined; body.invalidate(); },
-      render(width, max) {
-        if (busy !== working()) {
-          busy = !busy;
-          body = show();
-        }
-        const top = ['', border('─'.repeat(width))];
-        const bar = width > 1 ? settings.getFullscreenScrollbar() : 'hidden';
-        const bodyWidth = bar === 'always' ? width - 1 : width;
-        // Keep the rendered lines read-only; scrolling only changes the visible slice.
-        if (viewport?.body !== body || viewport.width !== bodyWidth) {
-          const lines = body.render(bodyWidth);
-          let first = 0;
+      render(w, max) {
+        if (busy !== isWorking()) { busy = !busy; body = show(); }
+        const topBar = ['', border('─'.repeat(w))], bar = w > 1 ? settings.getFullscreenScrollbar() : 'hidden', bw = bar === 'always' ? w - 1 : w;
+        if (viewport?.body !== body || viewport.width !== bw) {
+          const lines = body.render(bw); let first = 0;
           while (first < lines.length && !T.stripTerminalSequences(lines[first]).trim()) first++;
-          viewport = { body, width: bodyWidth, lines, first };
+          viewport = { body, width: bw, lines, first };
         }
-        const { lines, first } = viewport;
-        const length = lines.length - first;
+        const { lines, first } = viewport, len = lines.length - first;
         page = Math.max(1, max - 2);
-        scroll = Math.min(scroll, Math.max(0, length - page));
-        const end = length - scroll, start = Math.max(0, end - page);
-        const shown = lines.slice(first + start, first + end);
-        if (bar !== 'always' && !(bar === 'auto' && scrolled && length > page)) return [...top, ...shown];
-        const track = shown.length, size = Math.max(Math.min(2, track), Math.min(track, Math.round(track * track / length)));
-        const offset = length === track ? 0 : Math.round(start / (length - track) * (track - size));
-        const cell = row => row >= offset && row < offset + size ? theme.fg('scrollbarThumb', '┃') : theme.fg('scrollbarTrack', '│');
-        return [...top, ...shown.map((line, row) => `${T.truncateToWidth(line, width - 1, '', true)}${cell(row)}`)];
+        scroll = Math.min(scroll, Math.max(0, len - page));
+        const end = len - scroll, start = Math.max(0, end - page), shown = lines.slice(first + start, first + end);
+        if (bar !== 'always' && !(bar === 'auto' && scrolled && len > page)) return [...topBar, ...shown];
+        const track = shown.length, size = Math.max(Math.min(2, track), Math.min(track, Math.round(track * track / len)));
+        const off = len === track ? 0 : Math.round(start / (len - track) * (track - size));
+        return [...topBar, ...shown.map((l, r) => `${T.truncateToWidth(l, w - 1, '', true)}${r >= off && r < off + size ? theme.fg('scrollbarThumb', '┃') : theme.fg('scrollbarTrack', '│')}`)];
       },
       handleInput(data, empty) {
-        if (keybindings.matches(data, 'app.tools.expand') || (empty && keybindings.matches(data, 'tui.select.confirm'))) {
-          close();
-          void openSession(session);
-          return true;
-        }
-        if (!empty && keybindings.matches(data, 'tui.select.cancel')) {
-          editor.setText(pane.mention);
-          return true;
-        }
-        if (keybindings.matches(data, 'tui.select.cancel') || (empty && (T.matchesKey(data, 'space') || keybindings.matches(data, 'app.clear')))) {
-          close();
-          return true;
-        }
+        if (keybindings.matches(data, 'app.tools.expand') || (empty && keybindings.matches(data, 'tui.select.confirm'))) return close(), void openSession(session), true;
+        if (!empty && keybindings.matches(data, 'tui.select.cancel')) return editor.setText(pane.mention), true;
+        if (keybindings.matches(data, 'tui.select.cancel') || (empty && (T.matchesKey(data, 'space') || keybindings.matches(data, 'app.clear')))) return close(), true;
         const half = Math.max(1, Math.floor(page / 2));
         const steps = { lineUp: 1, lineDown: -1, halfPageUp: half, halfPageDown: -half, pageUp: page - 1, pageDown: 1 - page, top: Infinity, bottom: -Infinity };
-        const action = Object.keys(steps).find(name => keybindings.matches(data, `tui.altScreen.${name}`));
-        const step = empty && keybindings.matches(data, 'tui.select.up') ? 1 : empty && keybindings.matches(data, 'tui.select.down') ? -1 : action ? steps[action] : 0;
+        const act = Object.keys(steps).find(n => keybindings.matches(data, `tui.altScreen.${n}`));
+        const step = empty && keybindings.matches(data, 'tui.select.up') ? 1 : empty && keybindings.matches(data, 'tui.select.down') ? -1 : act ? steps[act] : 0;
         if (!step) return false;
-        scroll = Math.max(0, scroll + step);
-        scrolled = true;
-        clearTimeout(hideBar);
-        hideBar = setTimeout(() => { scrolled = false; ui.requestRender(); }, 1000);
-        ui.requestRender();
-        return true;
+        scroll = Math.max(0, scroll + step); scrolled = true;
+        clearTimeout(hideBar); hideBar = setTimeout(() => { scrolled = false; ui.requestRender(); }, 1000);
+        ui.requestRender(); return true;
       },
     };
-    pane.sync();
-    editor.setText(pane.mention);
-    ui.requestRender(true);
-  }
-
-  async function send(session, body) {
-    say(`Sending to ${named(session)}…`);
-    const message = { id: randomUUID(), user: true, recipient: session.id, body };
-    const pending = sendViaDaemon(paths, message, { sessionDir, launch: { command: executable, args: [], env } });
-    const settled = pending.then(() => {}, () => {});
-    sending.set(session.id, settled);
-    void settled.then(() => { if (sending.get(session.id) === settled) sending.delete(session.id); });
-    try {
-      await pending;
-      say(`Sent to ${named(session)}.`);
-    } catch (error) { say(error.message, 'error'); }
+    pane.sync(); editor.setText(pane.mention); ui.requestRender(true);
   }
 
   function pick(onPick) {
-    const { SessionManager, SessionSelectorComponent } = pi;
-    const configured = sessionDir === join(agentDir, 'sessions') ? undefined : sessionDir;
+    const { SessionManager, SessionSelectorComponent } = pi, configured = sessionDir === join(agentDir, 'sessions') ? undefined : sessionDir;
+    const closeModal = () => { modal = undefined; ui.setFocus(root); ui.requestRender(true); };
     const selector = new SessionSelectorComponent(
-      (onProgress, signal) => SessionManager.list(process.cwd(), configured, onProgress, signal),
-      (onProgress, signal) => configured ? SessionManager.listAll(configured, onProgress, signal) : SessionManager.listAll(onProgress, signal),
+      (p, s) => SessionManager.list(process.cwd(), configured, p, s),
+      (p, s) => configured ? SessionManager.listAll(configured, p, s) : SessionManager.listAll(p, s),
       async file => {
         closeModal();
-        const known = sessions.find(session => session.sessionFile && canonicalPath(session.sessionFile) === canonicalPath(file));
+        const known = sessions.find(s => s.sessionFile && canonicalPath(s.sessionFile) === canonicalPath(file));
         if (known) return onPick(known);
-        try {
-          const header = JSON.parse((await readFile(file, 'utf8')).split('\n', 1)[0]);
-          onPick({ id: header.id, cwd: header.cwd, sessionFile: file });
-        } catch (error) { say(error.message, 'error'); }
-      },
-      closeModal, quit, () => ui.requestRender(), { keybindings },
+        try { const h = JSON.parse((await readFile(file, 'utf8')).split('\n', 1)[0]); onPick({ id: h.id, cwd: h.cwd, sessionFile: file }); }
+        catch (e) { say(e.message, 'error'); }
+      }, closeModal, quit, () => ui.requestRender(), { keybindings },
     );
-    // Past Sessions of every directory, newest first, as Tab and the sort key would switch to.
     selector.getSessionList().onToggleScope?.();
     selector.getSessionList().onToggleSort?.();
-    showModal(selector);
+    modal = selector; ui.setFocus(selector); ui.requestRender(true);
   }
 
   async function submit(text) {
     if (!text) return;
     editor.addToHistory(text);
     if (text === '/quit') return quit();
-    if (text === '/resume') return pick(session => void openSession(session));
+    if (text === '/resume') return pick(s => void openSession(s));
     if (text.startsWith('@')) {
       const target = pane ?? picked;
       if (!target || !`${text} `.startsWith(target.mention)) return say('Press @ on an empty input to choose a Session.', 'warning');
       const body = text.slice(target.mention.length).trim();
-      if (body) await send(target.session, body);
+      if (!body) return;
+      const s = target.session;
+      say(`Sending to ${named(s)}…`);
+      const pending = sendViaDaemon(paths, { id: randomUUID(), user: true, recipient: s.id, body }, { sessionDir, launch: { command: executable, args: [], env } });
+      const settled = pending.then(() => {}, () => {});
+      sending.set(s.id, settled);
+      void settled.then(() => { if (sending.get(s.id) === settled) sending.delete(s.id); });
+      try { await pending; say(`Sent to ${named(s)}.`); } catch (e) { say(e.message, 'error'); }
       return;
     }
-    try {
-      await startHost(paths, { pi: executable, args: [text], cwd: process.cwd(), cols: process.stdout.columns, rows: process.stdout.rows });
-      say('Started a new Session.');
-    } catch (error) { say(error.message, 'error'); }
+    try { await startHost(paths, { pi: executable, args: [text], cwd: process.cwd(), cols: process.stdout.columns, rows: process.stdout.rows }); say('Started a new Session.'); }
+    catch (e) { say(e.message, 'error'); }
   }
 
   async function quit() {
     if (quitting) return;
-    quitting = true;
-    stream?.close();
-    themeSync.disableAutoSync();
-    ui.stop();
-    // Late key releases would otherwise leak into the shell, as when detaching from a Session.
-    process.stdin.setRawMode(true);
-    process.stdin.resume();
+    quitting = true; stream?.close(); themeSync.disableAutoSync(); ui.stop();
+    process.stdin.setRawMode(true); process.stdin.resume();
     await drain(process.stdin, process.stdout);
-    process.stdin.setRawMode(false);
-    process.stdin.pause();
+    process.stdin.setRawMode(false); process.stdin.pause();
     process.stdout.write(`${MAIN_SCREEN}${styleText('dim', 'Sessions keep running. To reopen:')} pd agents\n`);
     finish();
   }
 
-  ui.addChild(root);
-  ui.setFocus(root);
-  process.stdout.write(ALT_SCREEN);
-  ui.start();
-  themeSync.applyFromSettings();
+  ui.addChild(root); ui.setFocus(root); process.stdout.write(ALT_SCREEN); ui.start(); themeSync.applyFromSettings();
   let tick = 0;
-  setInterval(() => {
-    if (++tick % 125 === 0 || sessions.some(session => session.status === 'working')) ui.requestRender();
-  }, 80).unref();
+  setInterval(() => { if (++tick % 125 === 0 || sessions.some(s => s.status === 'working')) ui.requestRender(); }, 80).unref();
   void connect();
-  await new Promise(resolve => { finish = resolve; });
+  await new Promise(r => { finish = r; });
 }

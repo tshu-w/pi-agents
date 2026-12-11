@@ -1,33 +1,36 @@
-// Frames on a host socket: one type byte, a 32-bit big-endian length, then the payload.
-export const FRAME = {
-  data: 0, // terminal input to the host, Pi output to the terminal
-  attach: 1, // { cols, rows }
-  resize: 2, // { cols, rows }
-  status: 3, // request: empty; reply: host status
-  detached: 4, // host to terminal: { reason: 'detach' | 'takeover', session }; terminal to host: empty, to detach
-  exited: 5, // { session }
-  control: 6, // Pi to host: { type: 'session', session } | { type: 'detach' }; host to Pi: { type: 'attached', attached }
-};
+export const FRAME = { data: 0, attach: 1, resize: 2, status: 3, detached: 4, exited: 5, control: 6 };
 
 export function frame(type, payload = '') {
   const body = Buffer.isBuffer(payload) ? payload : Buffer.from(typeof payload === 'string' ? payload : JSON.stringify(payload));
-  const header = Buffer.alloc(5);
-  header[0] = type;
-  header.writeUInt32BE(body.length, 1);
-  return Buffer.concat([header, body]);
+  const out = Buffer.allocUnsafe(5 + body.length);
+  out[0] = type;
+  out.writeUInt32BE(body.length, 1);
+  body.copy(out, 5);
+  return out;
 }
 
 export function readFrames(socket, onFrame) {
-  let buffer = Buffer.alloc(0);
+  let chunks = [], total = 0;
   socket.on('data', chunk => {
-    buffer = Buffer.concat([buffer, chunk]);
-    while (buffer.length >= 5) {
-      const length = buffer.readUInt32BE(1);
-      if (buffer.length < 5 + length) break;
-      const type = buffer[0], body = buffer.subarray(5, 5 + length);
-      buffer = buffer.subarray(5 + length);
+    if (!chunk.length) return;
+    let buf, off = 0;
+    if (!chunks.length) buf = chunk;
+    else {
+      chunks.push(chunk); total += chunk.length;
+      if (total < 5) return;
+      const head = chunks[0].length >= 5 ? chunks[0] : (chunks = [Buffer.concat(chunks, total)])[0];
+      if (total < 5 + head.readUInt32BE(1)) return;
+      buf = chunks.length === 1 ? head : Buffer.concat(chunks, total);
+      chunks = []; total = 0;
+    }
+    while (buf.length - off >= 5) {
+      const len = buf.readUInt32BE(off + 1);
+      if (buf.length - off < 5 + len) break;
+      const type = buf[off], body = buf.subarray(off + 5, off + 5 + len);
+      off += 5 + len;
       onFrame(type, body);
     }
+    if (off < buf.length) { const rem = off ? buf.subarray(off) : buf; chunks = [rem]; total = rem.length; }
   });
 }
 

@@ -7,56 +7,40 @@ import { TreeScheduler } from "./scheduler.ts";
 
 export const MESSAGE_TYPE = "pi-agents";
 export const TREE_ENTRY = "pi-agents-tree";
+export const MESSAGE_TAG = "agent-message";
+export const OFFLINE_RESULT = "Interrupted because you went offline.";
+export const CANCELLED_BY_USER = "Cancelled by the user.";
+export const CANCELLED_BY_OWNER = "Cancelled by its owner.";
+const REPLY_NOTE = ' note="The sender does not see your answer; use send to reply"';
+const OLD_REPLY_NOTE = ' note="Reply with send"';
 
 export type AgentState = "running" | "waiting" | "queued" | "idle";
 export type Delivery = "followUp" | "steer" | "write";
+export interface Spend { cost: number; tokens: number; unpriced: boolean; }
+export interface Sender { id: string; name?: string; }
+export interface TreeMetadata { rootId: string; ownerId: string; scopeId?: string; }
+export interface NotifiedResult extends Partial<Truncation> { name?: string; id: string; status: string; seconds?: number; body: string; notice?: string; }
+export interface Notice { results: NotifiedResult[]; images?: ImageContent[]; }
+export type Task = { entry: Entry; owner: AgentNode; tasks: Task[] } | { program: AgentNode; tasks: Task[] };
 
 export interface AgentNode {
-	id: string;
-	rootId: string;
-	scopeId: string;
-	ownerId?: string;
-	program?: boolean;
-	background?: boolean;
-	createdAt?: string;
-	spent?: Spend;
-	name(): string | undefined;
-	cwd(): string;
-	busy(): boolean;
-	extensionsBusy?(): boolean;
-	sessionFile(): string | undefined;
-	/** Its Session's entries as they are now, and those of its current branch. */
-	conversation?(): { entries: any[]; branch: any[] };
-	model?(): string | undefined;
-	agents: Agents;
-	programs?: Programs;
+	id: string; rootId: string; scopeId: string; ownerId?: string;
+	program?: boolean; background?: boolean; createdAt?: string; spent?: Spend; stopped?: boolean;
+	name(): string | undefined; cwd(): string; busy(): boolean; extensionsBusy?(): boolean;
+	sessionFile(): string | undefined; conversation?(): { entries: any[]; branch: any[] }; model?(): string | undefined;
+	agents: Agents; programs?: Programs;
 	receive(text: string, delivery: Delivery, messageId?: string, sender?: Sender, notice?: Notice): void;
-	stopped?: boolean;
 }
 
 export interface Entry {
-	id: string;
-	name?: string;
-	ownerId?: string;
-	cwd: string;
-	state: AgentState;
-	sessionFile?: string;
-	createdAt?: string;
-	remote?: boolean;
-	model?: string;
+	id: string; name?: string; ownerId?: string; cwd: string; state: AgentState;
+	sessionFile?: string; createdAt?: string; remote?: boolean; model?: string;
 }
 
-interface Shared {
-	scheduler: TreeScheduler;
-	nodes: Map<string, AgentNode>;
-	listeners?: Set<() => void>;
-	work?: Map<symbol, string>;
-	rootIds?: string[];
-}
+interface Shared { scheduler: TreeScheduler; nodes: Map<string, AgentNode>; listeners?: Set<() => void>; work?: Map<symbol, string>; rootIds?: string[]; }
 
 const shared = ((globalThis as Record<symbol, unknown>)[Symbol.for("pi-agents:runtime")] ??= {
-	scheduler: new TreeScheduler(),
-	nodes: new Map(),
+	scheduler: new TreeScheduler(), nodes: new Map(),
 }) as Shared;
 Object.setPrototypeOf(shared.scheduler, TreeScheduler.prototype);
 const listeners = shared.listeners ??= new Set();
@@ -64,29 +48,22 @@ const work = shared.work ??= new Map();
 
 export const nodes = shared.nodes;
 export const scheduler = shared.scheduler;
+export const onTreeChange = (fn: () => void) => (listeners.add(fn), () => listeners.delete(fn));
+export const treeChanged = () => { for (const fn of listeners) fn(); };
+export const rememberRoots = (ids: string[]) => { shared.rootIds = ids; };
+export const taskLive = (task: Task): boolean => "program" in task ? task.program.background === true : task.entry.state !== "idle";
+export const modelLabel = (provider: string, modelId: string, thinking?: string) => `${provider}/${modelId}${thinking ? `:${thinking}` : ""}`;
 
-export function onTreeChange(listener: () => void): () => void {
-	listeners.add(listener);
-	return () => listeners.delete(listener);
-}
-
-export function treeChanged(): void {
-	for (const listener of listeners) listener();
+export function localTime(at: number): string {
+	const d = new Date(at), p = (n: number) => String(n).padStart(2, "0");
+	return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
 export function trackTreeWork(rootId: string): () => void {
 	const token = Symbol(rootId);
 	work.set(token, rootId);
 	treeChanged();
-	return () => {
-		if (work.delete(token)) treeChanged();
-	};
-}
-
-export interface Spend {
-	cost: number;
-	tokens: number;
-	unpriced: boolean;
+	return () => { if (work.delete(token)) treeChanged(); };
 }
 
 export function addSpend(spend: Spend, usage: Usage): void {
@@ -96,114 +73,72 @@ export function addSpend(spend: Spend, usage: Usage): void {
 }
 
 export function addProgramSpend(ownerId: string, usage: Usage): void {
-	for (let node = shared.nodes.get(ownerId); node; node = node.ownerId === undefined ? undefined : shared.nodes.get(node.ownerId)) {
-		if (node.spent) addSpend(node.spent, usage);
-	}
+	for (let n = nodes.get(ownerId); n; n = n.ownerId === undefined ? undefined : nodes.get(n.ownerId)) if (n.spent) addSpend(n.spent, usage);
 }
 
-export function programsOf(node: AgentNode): AgentNode[] {
-	return [...shared.nodes.values()]
-		.filter((program) => program.program && program.ownerId === node.id)
-		.sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? ""));
-}
-
-export type Task = { entry: Entry; owner: AgentNode; tasks: Task[] } | { program: AgentNode; tasks: Task[] };
+export const programsOf = (node: AgentNode): AgentNode[] =>
+	[...nodes.values()].filter(p => p.program && p.ownerId === node.id).sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? ""));
 
 export function tasksOf(node: AgentNode): Task[] {
-	const tasks: Array<{ at: string; task: Task }> = node.agents.owned().map((entry) => {
-		const loaded = shared.nodes.get(entry.id);
+	const tasks: Array<{ at: string; task: Task }> = node.agents.owned().map(entry => {
+		const loaded = nodes.get(entry.id);
 		return { at: entry.createdAt ?? "", task: { entry: { ...entry, ownerId: node.id }, owner: node, tasks: loaded ? tasksOf(loaded) : [] } };
 	});
 	for (const program of programsOf(node)) {
 		const under = tasksOf(program);
-		if (program.background || under.length > 0) tasks.push({ at: program.createdAt ?? "", task: { program, tasks: under } });
+		if (program.background || under.length) tasks.push({ at: program.createdAt ?? "", task: { program, tasks: under } });
 	}
-	return tasks.sort((a, b) => a.at.localeCompare(b.at)).map(({ task }) => task);
-}
-
-export function taskLive(task: Task): boolean {
-	return "program" in task ? task.program.background === true : task.entry.state !== "idle";
+	return tasks.sort((a, b) => a.at.localeCompare(b.at)).map(t => t.task);
 }
 
 export function liveWork(node: AgentNode): number {
-	const count = (tasks: Task[]): number => tasks.reduce((sum, task) => sum + Number(taskLive(task)) + count(task.tasks), 0);
-	return count(tasksOf(node));
+	let n = node.agents.liveCount();
+	for (const p of nodes.values()) if (p.program && p.ownerId === node.id) n += Number(p.background === true) + liveWork(p);
+	return n;
 }
 
-/** `Program <short ID>`, unique among its caller's running Programs. */
-export function programLabel(program: AgentNode): string {
-	const owner = program.ownerId === undefined ? undefined : shared.nodes.get(program.ownerId);
-	return `Program ${shortId(program.id, owner ? programsOf(owner).map((other) => other.id) : [])}`;
-}
-
-/** The shortest prefix of `id`, at least 8 characters, that none of the other `ids` starts with. */
 export function shortId(id: string, ids: Iterable<string>): string {
-	let length = Math.min(8, id.length);
-	for (const other of ids) {
-		while (other !== id && length < id.length && other.startsWith(id.slice(0, length))) length++;
-	}
-	return id.slice(0, length);
+	let len = Math.min(8, id.length), prefix = id.slice(0, len);
+	for (const other of ids) while (other !== id && len < id.length && other.startsWith(prefix)) prefix = id.slice(0, ++len);
+	return prefix;
 }
 
-/** An Agent's name and short ID among `ids`, the IDs of the Agents visible to the reader. */
-export function label(agent: { id: string; name?: string }, ids: Iterable<string>): string {
+export const programLabel = (p: AgentNode): string => {
+	const owner = p.ownerId === undefined ? undefined : nodes.get(p.ownerId);
+	return `Program ${shortId(p.id, owner ? programsOf(owner).map(o => o.id) : [])}`;
+};
+
+export const label = (agent: { id: string; name?: string }, ids: Iterable<string>) => {
 	const id = shortId(agent.id, ids);
 	return agent.name ? `${agent.name} (${id})` : id;
-}
+};
 
-export function entryLine(entry: Entry, ids: Iterable<string>, model?: string): string {
-	return `${label(entry, ids)}  ${entry.state}  ${model ? `${model}  ` : ""}${entry.cwd}`;
-}
-
-/** A model as Pi's `--model` takes it: `provider/modelId`, with `:thinkingLevel` for a model that thinks. */
-export function modelLabel(provider: string, modelId: string, thinkingLevel?: string): string {
-	return `${provider}/${modelId}${thinkingLevel ? `:${thinkingLevel}` : ""}`;
-}
-
-export function rememberRoots(ids: string[]): void {
-	shared.rootIds = ids;
-}
+export const entryLine = (e: Entry, ids: Iterable<string>, model?: string) => `${label(e, ids)}  ${e.state}  ${model ? `${model}  ` : ""}${e.cwd}`;
 
 export function visibleIds(scopeId: string, root: boolean): string[] {
-	const ids = treeEntries(scopeId).map((entry) => entry.id);
+	const ids = treeEntries(scopeId).map(e => e.id);
 	return root ? [...ids, ...(shared.rootIds ?? [])] : ids;
 }
 
-function recipientIds(target: Entry): string[] {
-	if (target.ownerId === undefined) return visibleIds(target.id, true);
-	const owner = shared.nodes.get(target.ownerId);
-	return visibleIds(owner?.program ? target.id : owner?.scopeId ?? target.id, false);
-}
-
-export interface TreeMetadata {
-	rootId: string;
-	ownerId: string;
-	scopeId?: string;
-}
-
 export function treeMetadata(ctx: ExtensionContext): TreeMetadata | undefined {
-	let metadata: TreeMetadata | undefined;
-	for (const entry of ctx.sessionManager.getEntries()) {
-		if (entry.type === "custom" && entry.customType === TREE_ENTRY) metadata = entry.data as typeof metadata;
-	}
-	return metadata;
+	let meta: TreeMetadata | undefined;
+	for (const e of ctx.sessionManager.getEntries()) if (e.type === "custom" && e.customType === TREE_ENTRY) meta = e.data as TreeMetadata;
+	return meta;
 }
 
 export function treeEntries(scopeId: string): Entry[] {
-	const root = shared.nodes.get(scopeId);
+	const root = nodes.get(scopeId);
 	if (!root) return [];
-	const owned = root.ownerId === undefined ? undefined : shared.nodes.get(root.ownerId)?.agents.owned().find((agent) => agent.id === root.id);
+	const owned = root.ownerId === undefined ? undefined : nodes.get(root.ownerId)?.agents.owned().find(a => a.id === root.id);
 	const entries: Entry[] = root.program ? [] : [owned ? { ...owned, ownerId: root.ownerId } : {
-		id: root.id,
-		name: root.name(),
-		cwd: root.cwd(),
+		id: root.id, name: root.name(), cwd: root.cwd(),
 		state: root.busy() ? (root.agents.waiting > 0 ? "waiting" : "running") : treeIdle(root.rootId) ? "idle" : "waiting",
 		sessionFile: root.sessionFile(),
 	}];
-	const visit = (node: AgentNode) => {
-		for (const agent of node.agents.owned()) {
-			entries.push({ ...agent, ownerId: node.id });
-			const loaded = shared.nodes.get(agent.id);
+	const visit = (n: AgentNode) => {
+		for (const a of n.agents.owned()) {
+			entries.push({ ...a, ownerId: n.id });
+			const loaded = nodes.get(a.id);
 			if (loaded) visit(loaded);
 		}
 	};
@@ -211,127 +146,74 @@ export function treeEntries(scopeId: string): Entry[] {
 	return entries;
 }
 
-export function resolveTarget(scopeId: string, target: string): Entry {
-	return resolveIn(treeEntries(scopeId), target);
-}
+export const resolveTarget = (scopeId: string, target: string) => resolveIn(treeEntries(scopeId), target);
 
-/** Resolves an ID, a name, or a unique ID prefix among the given visible Agents. */
 export function resolveIn(entries: Entry[], target: string): Entry {
-	const byId = entries.find((entry) => entry.id === target);
+	const byId = entries.find(e => e.id === target);
 	if (byId) return byId;
-	let matches = entries.filter((entry) => entry.name === target);
-	if (matches.length === 0) matches = entries.filter((entry) => entry.id.startsWith(target));
-	if (matches.length === 0) throw new Error(`No visible Agent matches "${target}". Use list to find Agents.`);
+	let matches = entries.filter(e => e.name === target);
+	if (!matches.length) matches = entries.filter(e => e.id.startsWith(target));
+	if (!matches.length) throw new Error(`No visible Agent matches "${target}". Use list to find Agents.`);
 	if (matches.length > 1) {
-		const ids = entries.map((entry) => entry.id);
-		throw new Error(`"${target}" matches several Agents:\n${matches.map((entry) => entryLine(entry, ids)).join("\n")}\n\nRetry with a longer ID prefix.`);
+		const ids = entries.map(e => e.id);
+		throw new Error(`"${target}" matches several Agents:\n${matches.map(e => entryLine(e, ids)).join("\n")}\n\nRetry with a longer ID prefix.`);
 	}
 	return matches[0]!;
 }
 
-/** A result a notification carries, as it shows: a Program has no name, and may have a wall time. */
-export interface NotifiedResult extends Partial<Truncation> {
-	name?: string;
-	id: string;
-	status: string;
-	seconds?: number;
-	/** The text kept within Pi's output limits, and the notice naming the file with the rest. */
-	body: string;
-	notice?: string;
+export const sender = (from: { id: string; name?: string }, ids: Iterable<string>): Sender =>
+	({ id: shortId(from.id, ids), ...(from.name !== undefined && { name: from.name }) });
+
+const messageOpen = ({ id, name }: Sender) => `<${MESSAGE_TAG}${name === undefined ? "" : ` name="${name}"`} id="${id}"`;
+
+export const messageText = (from: { id: string; name?: string }, fromOwner: boolean, delivery: Delivery, body: string, ids: Iterable<string>) =>
+	`${messageOpen(sender(from, ids))}${!fromOwner && delivery !== "write" ? REPLY_NOTE : ""}>\n${body}\n</${MESSAGE_TAG}>`;
+
+export function messageBody(text: string, s: Sender): string | undefined {
+	const open = messageOpen(s), close = `\n</${MESSAGE_TAG}>`;
+	const header = [`${open}>\n`, `${open}${REPLY_NOTE}>\n`, `${open}${OLD_REPLY_NOTE}>\n`].find(h => text.startsWith(h));
+	return header && text.length >= header.length + close.length && text.endsWith(close) ? text.slice(header.length, -close.length) : undefined;
 }
 
-/** What a notification carries: its results, and their images. */
-export interface Notice {
-	results: NotifiedResult[];
-	images?: ImageContent[];
-}
-
-export function deliver(
-	from: { id: string; name?: string } | undefined,
-	target: Entry,
-	delivery: Delivery,
-	body: string,
-	notice?: Notice,
-): { queued: boolean } {
+export function deliver(from: { id: string; name?: string } | undefined, target: Entry, delivery: Delivery, body: string, notice?: Notice): { queued: boolean } {
 	const fromOwner = from !== undefined && target.ownerId === from.id;
-	const ids = recipientIds(target);
+	const owner = target.ownerId === undefined ? undefined : nodes.get(target.ownerId);
+	const ids = target.ownerId === undefined ? visibleIds(target.id, true) : visibleIds(owner?.program ? target.id : owner?.scopeId ?? target.id, false);
 	const text = from === undefined ? body : messageText(from, fromOwner, delivery, body, ids);
 	const by = from && sender(from, ids);
 	if (target.ownerId === undefined) {
-		const node = shared.nodes.get(target.id);
+		const node = nodes.get(target.id);
 		if (!node) throw new Error(`${label(target, ids)} is offline.`);
 		node.receive(text, delivery, undefined, by, notice);
 		return { queued: false };
 	}
-	const owner = shared.nodes.get(target.ownerId);
 	if (!owner) throw new Error(`${label(target, ids)} is offline.`);
 	return owner.agents.accept(target.id, text, delivery, { fromOwner, notice, sender: by });
 }
 
-export const MESSAGE_TAG = "agent-message";
-export const OFFLINE_RESULT = "Interrupted because you went offline.";
-export const CANCELLED_BY_USER = "Cancelled by the user.";
-export const CANCELLED_BY_OWNER = "Cancelled by its owner.";
-const REPLY_NOTE = ' note="The sender does not see your answer; use send to reply"';
-// The note older messages carry.
-const OLD_REPLY_NOTE = ' note="Reply with send"';
-
-/** The sender of a message as its element names it: its name and its short ID among the recipient's visible Agents. */
-export interface Sender {
-	id: string;
-	name?: string;
-}
-
-export function sender(from: { id: string; name?: string }, ids: Iterable<string>): Sender {
-	return { id: shortId(from.id, ids), ...(from.name === undefined ? {} : { name: from.name }) };
-}
-
-/** The element a sender's message opens with, naming the sender as `agent-result` names its Agent. */
-function messageOpen({ id, name }: Sender): string {
-	return `<${MESSAGE_TAG}${name === undefined ? "" : ` name="${name}"`} id="${id}"`;
-}
-
-/** A message in an element naming its sender; an input from a sender other than the owner notes that the sender does not see its answer. */
-export function messageText(from: { id: string; name?: string }, fromOwner: boolean, delivery: Delivery, body: string, ids: Iterable<string>): string {
-	const note = !fromOwner && delivery !== "write" ? REPLY_NOTE : "";
-	return `${messageOpen(sender(from, ids))}${note}>\n${body}\n</${MESSAGE_TAG}>`;
-}
-
-export function messageBody(text: string, sender: Sender): string | undefined {
-	const open = messageOpen(sender);
-	const close = `\n</${MESSAGE_TAG}>`;
-	const header = [`${open}>\n`, `${open}${REPLY_NOTE}>\n`, `${open}${OLD_REPLY_NOTE}>\n`].find((start) => text.startsWith(start));
-	return header && text.length >= header.length + close.length && text.endsWith(close) ? text.slice(header.length, -close.length) : undefined;
-}
-
-/** `notes`: what the text ends with for the model alone, each after a blank line, which clients leave out. */
-export function customMessage(text: string, delivery: Delivery, { messageId, user, sender, notice, notes }: { messageId?: string; user?: boolean; sender?: Sender; notice?: Notice; notes?: string[] } = {}) {
-	return {
-		customType: MESSAGE_TYPE,
-		content: notice?.images?.length ? [{ type: "text" as const, text }, ...notice.images] : text,
-		display: true,
-		details: { delivery, ...(messageId ? { messageId } : {}), ...(user ? { user } : {}), ...(sender ? { sender } : {}), ...(notice ? { results: notice.results } : {}), ...(notes?.length ? { notes } : {}) },
-	};
-}
+export const customMessage = (text: string, delivery: Delivery, { messageId, user, sender: s, notice, notes }: { messageId?: string; user?: boolean; sender?: Sender; notice?: Notice; notes?: string[] } = {}) => ({
+	customType: MESSAGE_TYPE,
+	content: notice?.images?.length ? [{ type: "text" as const, text }, ...notice.images] : text,
+	display: true,
+	details: { delivery, ...(messageId && { messageId }), ...(user && { user }), ...(s && { sender: s }), ...(notice && { results: notice.results }), ...(notes?.length && { notes }) },
+});
 
 export function messageParts({ content, details }: { content: string | Array<{ type: string }>; details: { user?: boolean; sender?: Sender; results?: NotifiedResult[] } }) {
 	const parts = typeof content === "string" ? [{ type: "text", text: content }] : content;
-	const text = parts.flatMap((part) => part.type === "text" ? [(part as { text: string }).text] : []).join("\n");
-	const images = parts.filter((part) => part.type === "image") as ImageContent[];
-	const notice = details.results && { results: details.results, ...(images.length ? { images } : {}) };
-	return { text, user: details.user, sender: details.sender, ...(notice ? { notice } : {}) };
+	const text = parts.flatMap(p => p.type === "text" ? [(p as { text: string }).text] : []).join("\n");
+	const images = parts.filter(p => p.type === "image") as ImageContent[];
+	const notice = details.results && { results: details.results, ...(images.length && { images }) };
+	return { text, user: details.user, sender: details.sender, ...(notice && { notice }) };
 }
 
-export function receivedMessageIds(ctx: ExtensionContext): string[] {
-	return ctx.sessionManager.getEntries().flatMap((entry) =>
-		entry.type === "custom_message" && entry.customType === MESSAGE_TYPE && typeof (entry.details as { messageId?: unknown })?.messageId === "string"
-			? [(entry.details as { messageId: string }).messageId]
-			: []);
-}
+export const receivedMessageIds = (ctx: ExtensionContext): string[] =>
+	ctx.sessionManager.getEntries().flatMap(e =>
+		e.type === "custom_message" && e.customType === MESSAGE_TYPE && typeof (e.details as { messageId?: unknown })?.messageId === "string"
+			? [(e.details as { messageId: string }).messageId] : []);
 
 export function treeIdle(rootId: string): boolean {
-	return shared.scheduler.outstanding(rootId) === 0 &&
-		![...work.values()].includes(rootId) &&
-		![...shared.nodes.values()].some((node) => node.rootId === rootId &&
-			(node.agents.live() || (node.ownerId !== undefined && node.extensionsBusy?.())));
+	if (scheduler.outstanding(rootId) !== 0) return false;
+	for (const r of work.values()) if (r === rootId) return false;
+	for (const n of nodes.values()) if (n.rootId === rootId && (n.agents.live() || (n.ownerId !== undefined && n.extensionsBusy?.()))) return false;
+	return true;
 }

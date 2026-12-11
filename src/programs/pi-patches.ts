@@ -3,171 +3,90 @@ import type { AgentSession, ExtensionRunner, ToolDefinition } from "@earendil-wo
 import { CODEMODE_TOOL_NAME } from "./codemode.ts";
 import { PROGRAM_TOOL_NAME } from "./execute.ts";
 
-const PATCHED = Symbol.for("pi-agents:patched");
-const RECORDS_RUNNERS = Symbol.for("pi-agents:records-runners");
+const PATCHED = Symbol.for("pi-agents:patched"), RECORDS_RUNNERS = Symbol.for("pi-agents:records-runners");
 export const MCP_EXTENSION_PATH = "builtin:mcp";
+type Patchable = Record<PropertyKey, any>;
+interface DetachedCall { signal?: AbortSignal; abort?: (abortTurn: () => void) => void; active: boolean; }
+export interface DetachedCallOptions { detachedCallerId?: string; detachedAbort: (abortTurn: () => void) => void; }
 
-interface DetachedCall {
-	signal?: AbortSignal;
-	abort?: (abortTurn: () => void) => void;
-	active: boolean;
-}
-
-const detached = ((globalThis as Record<symbol, unknown>)[Symbol.for("pi-agents:detached")] ??= new AsyncLocalStorage<DetachedCall>()) as AsyncLocalStorage<DetachedCall>;
-const inCommand = ((globalThis as Record<symbol, unknown>)[Symbol.for("pi-agents:in-command")] ??= new AsyncLocalStorage<object>()) as AsyncLocalStorage<object>;
-const nestedCalls = ((globalThis as Record<symbol, unknown>)[Symbol.for("pi-agents:nested-calls")] ??= { patched: false }) as {
-	patched: boolean;
-	run?: (this: Patchable, execute: Function, callerId: string, name: string, args: unknown, options?: Record<string, unknown>) => Promise<unknown>;
-};
-const runners = ((globalThis as Record<symbol, unknown>)[Symbol.for("pi-agents:runners")] ??= new WeakMap<object, Patchable>()) as WeakMap<object, Patchable>;
+const g = globalThis as Record<symbol, unknown>;
+const detached = (g[Symbol.for("pi-agents:detached")] ??= new AsyncLocalStorage<DetachedCall>()) as AsyncLocalStorage<DetachedCall>;
+const inCommand = (g[Symbol.for("pi-agents:in-command")] ??= new AsyncLocalStorage<object>()) as AsyncLocalStorage<object>;
+const nestedCalls = (g[Symbol.for("pi-agents:nested-calls")] ??= { patched: false }) as { patched: boolean; run?: (...args: any[]) => Promise<unknown> };
+const runners = (g[Symbol.for("pi-agents:runners")] ??= new WeakMap<object, Patchable>()) as WeakMap<object, Patchable>;
 const inMcp = new AsyncLocalStorage<true>();
 
-export interface DetachedCallOptions {
-	/** Replaces the calling tool call's ID, so the call gets the ID `<callerId>/1`. */
-	detachedCallerId?: string;
-	detachedAbort: (abortTurn: () => void) => void;
-}
-
-type Patchable = Record<PropertyKey, any>;
-
-export function commandSession(): Patchable | undefined {
-	return inCommand.getStore() as Patchable | undefined;
-}
+export const commandSession = () => inCommand.getStore() as Patchable | undefined;
+export const toolDefinition = (sessionManager: object, name: string): ToolDefinition | undefined => runners.get(sessionManager)!.getToolDefinition(name);
 
 export async function runDetached<T>(session: Patchable, signal: AbortSignal | undefined, abort: DetachedCall["abort"], work: () => Promise<T>): Promise<T> {
-	const extensions = session._extensionRunner as Patchable;
-	const getSignal = extensions.getSignalFn;
-	if (!getSignal[PATCHED]) {
-		const patched = () => {
-			const call = detached.getStore();
-			return call?.active ? call.signal : getSignal();
-		};
-		(patched as Patchable)[PATCHED] = true;
-		extensions.getSignalFn = patched;
+	const ext = session._extensionRunner as Patchable;
+	if (!ext.getSignalFn[PATCHED]) {
+		const orig = ext.getSignalFn, fn: Patchable = () => { const c = detached.getStore(); return c?.active ? c.signal : orig(); };
+		fn[PATCHED] = true; ext.getSignalFn = fn;
 	}
-	const abortTurn = extensions.abortFn;
-	if (!abortTurn[PATCHED]) {
-		const patched = () => {
-			const call = detached.getStore();
-			return call?.active ? call.abort?.(abortTurn) : abortTurn();
-		};
-		(patched as Patchable)[PATCHED] = true;
-		extensions.abortFn = patched;
+	if (!ext.abortFn[PATCHED]) {
+		const orig = ext.abortFn, fn: Patchable = () => { const c = detached.getStore(); return c?.active ? c.abort?.(orig) : orig(); };
+		fn[PATCHED] = true; ext.abortFn = fn;
 	}
 	const call: DetachedCall = { signal, abort, active: true };
-	try {
-		return await detached.run(call, work);
-	} finally {
-		// Work the call started, such as a turn it queued, keeps the store but not the signal.
-		call.active = false;
+	try { return await detached.run(call, work); } finally { call.active = false; }
+}
+
+const commandMessage = () => ({
+	role: "assistant", content: [], api: "none", provider: "none", model: "none", stopReason: "stop", timestamp: Date.now(),
+	usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+});
+
+export function installProgramPatches(session: typeof AgentSession, runner: typeof ExtensionRunner, codemodeSchema: unknown): void {
+	const sp = session.prototype as unknown as Patchable;
+	if (!sp[PATCHED]) {
+		sp[PATCHED] = true;
+		const { _tryExecuteExtensionCommand: tryCmd, _findLastAssistantMessage: findAsst } = sp;
+		sp._tryExecuteExtensionCommand = function (this: Patchable, text: string) { return inCommand.run(this, () => tryCmd.call(this, text)); };
+		sp._findLastAssistantMessage = function (this: Patchable) { return findAsst.call(this) ?? (inCommand.getStore() === this && detached.getStore()?.active ? commandMessage() : undefined); };
 	}
-}
-
-export function toolDefinition(sessionManager: object, name: string): ToolDefinition | undefined {
-	return runners.get(sessionManager)!.getToolDefinition(name);
-}
-
-/** Stands in for the assistant message Pi passes to hooks of nested calls, which a command's Session may lack. */
-function commandMessage() {
-	const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
-	return { role: "assistant", content: [], api: "none", provider: "none", model: "none", usage, stopReason: "stop", timestamp: Date.now() };
-}
-
-/**
- * - While a call with `detachedAbort` runs, `ctx.signal` and `ctx.abort()` of hooks and tools act
- *   on the call, which may pass `ctx.abort()` on to the caller's turn. A call with
- *   `detachedCallerId` also runs under that ID: Pi numbers nested calls per caller and resets the
- *   numbers when the calling tool call returns and when the turn ends, which would repeat IDs
- *   across the calls of a background Program.
- * - An extension command knows its Session through `commandSession()`, and its detached calls run
- *   before the Session has an assistant message, which Pi requires of nested calls.
- * - The built-in MCP extension sees `program` as `codemode`: it activates `program` when its tools
- *   need a script tool and neither is active, counts an active `program` as reaching its tools,
- *   and makes a Program wait for the servers its code names, as it does for `codemode` scripts.
- * - A Session's tool definitions can be read through `toolDefinition()`, so owned Agents can use
- *   their owner's MCP tools.
- */
-export function installProgramPatches(
-	session: typeof AgentSession,
-	runner: typeof ExtensionRunner,
-	codemodeSchema: unknown,
-): void {
-	const sessionProto = session.prototype as unknown as Patchable;
-	if (!sessionProto[PATCHED]) {
-		sessionProto[PATCHED] = true;
-		const tryCommand = sessionProto._tryExecuteExtensionCommand;
-		sessionProto._tryExecuteExtensionCommand = function (this: Patchable, text: string) {
-			return inCommand.run(this, () => tryCommand.call(this, text));
-		};
-		const findAssistant = sessionProto._findLastAssistantMessage;
-		sessionProto._findLastAssistantMessage = function (this: Patchable) {
-			return findAssistant.call(this) ?? (inCommand.getStore() === this && detached.getStore()?.active ? commandMessage() : undefined);
-		};
-	}
-	nestedCalls.run = async function (this: Patchable, execute: Function, callerId: string, name: string, args: unknown, options: Record<string, unknown> = {}) {
-		const { detachedCallerId, detachedAbort, ...rest } = options;
-		if (typeof detachedAbort !== "function") return execute.call(this, callerId, name, args, options);
-		return runDetached(this, rest.signal as AbortSignal | undefined, detachedAbort as () => void, () => execute.call(this, detachedCallerId ?? callerId, name, args, rest));
+	nestedCalls.run = async function (this: Patchable, exec: Function, callerId: string, name: string, args: unknown, opts: Record<string, unknown> = {}) {
+		const { detachedCallerId, detachedAbort, ...rest } = opts;
+		if (typeof detachedAbort !== "function") return exec.call(this, callerId, name, args, opts);
+		return runDetached(this, rest.signal as AbortSignal | undefined, detachedAbort as () => void, () => exec.call(this, detachedCallerId ?? callerId, name, args, rest));
 	};
 	if (!nestedCalls.patched) {
 		nestedCalls.patched = true;
-		const execute = sessionProto._executeNestedToolCall;
-		sessionProto._executeNestedToolCall = function (this: Patchable, callerId: string, name: string, args: unknown, options?: Record<string, unknown>) {
-			return nestedCalls.run!.call(this, execute, callerId, name, args, options);
-		};
+		const exec = sp._executeNestedToolCall;
+		sp._executeNestedToolCall = function (this: Patchable, ...args: unknown[]) { return nestedCalls.run!.call(this, exec, ...args); };
 	}
-	const runnerProto = runner.prototype as unknown as Patchable;
-	if (!runnerProto[PATCHED]) {
-		runnerProto[PATCHED] = true;
-		const bindCore = runnerProto.bindCore;
-		runnerProto.bindCore = function (this: Patchable, ...args: unknown[]) {
+	const rp = runner.prototype as unknown as Patchable;
+	if (!rp[PATCHED]) {
+		rp[PATCHED] = true;
+		const bindCore = rp.bindCore;
+		rp.bindCore = function (this: Patchable, ...args: unknown[]) {
 			bindCore.apply(this, args);
-			const mcp = (this.extensions as Patchable[]).find((extension) => extension.path === MCP_EXTENSION_PATH);
+			const mcp = (this.extensions as Patchable[]).find(e => e.path === MCP_EXTENSION_PATH);
 			if (mcp) aliasProgramForMcp(this, mcp, codemodeSchema);
 		};
 	}
-	if (!runnerProto[RECORDS_RUNNERS]) {
-		runnerProto[RECORDS_RUNNERS] = true;
-		const bindCore = runnerProto.bindCore;
-		runnerProto.bindCore = function (this: Patchable, ...args: unknown[]) {
-			runners.set(this.sessionManager, this);
-			return bindCore.apply(this, args);
-		};
+	if (!rp[RECORDS_RUNNERS]) {
+		rp[RECORDS_RUNNERS] = true;
+		const bindCore = rp.bindCore;
+		rp.bindCore = function (this: Patchable, ...args: unknown[]) { runners.set(this.sessionManager, this); return bindCore.apply(this, args); };
 	}
 }
 
 function aliasProgramForMcp(runner: Patchable, mcp: Patchable, codemodeSchema: unknown): void {
 	if (!mcp[PATCHED]) {
 		mcp[PATCHED] = true;
-		const asCodemodeCall = (event: Patchable) => event.toolName === PROGRAM_TOOL_NAME && event.input?.action === "run"
-			? { ...event, toolName: CODEMODE_TOOL_NAME, input: { code: event.input.code } }
-			: event;
+		const asCm = (ev: Patchable) => ev.toolName === PROGRAM_TOOL_NAME && ev.input?.action === "run" ? { ...ev, toolName: CODEMODE_TOOL_NAME, input: { code: ev.input.code } } : ev;
 		for (const [type, handlers] of mcp.handlers as Map<string, Function[]>) {
-			handlers.forEach((handler, index) => {
-				handlers[index] = (event: Patchable, ctx: unknown) => inMcp.run(true, () => handler(type === "tool_call" ? asCodemodeCall(event) : event, ctx));
-			});
+			handlers.forEach((h, i) => { handlers[i] = (ev: Patchable, ctx: unknown) => inMcp.run(true, () => h(type === "tool_call" ? asCm(ev) : ev, ctx)); });
 		}
-		for (const command of (mcp.commands as Map<string, Patchable>).values()) {
-			const handler = command.handler;
-			command.handler = (args: unknown, ctx: unknown) => inMcp.run(true, () => handler(args, ctx));
+		for (const cmd of (mcp.commands as Map<string, Patchable>).values()) {
+			const h = cmd.handler; cmd.handler = (args: unknown, ctx: unknown) => inMcp.run(true, () => h(args, ctx));
 		}
 	}
-	// `bindCore` sets these each time, so wrap the current ones.
-	const runtime = runner.runtime as Patchable;
-	const { getActiveTools, getAllTools, setActiveTools } = runtime;
-	runtime.getActiveTools = () => {
-		const active: string[] = getActiveTools();
-		return inMcp.getStore() && active.includes(PROGRAM_TOOL_NAME) && !active.includes(CODEMODE_TOOL_NAME) ? [...active, CODEMODE_TOOL_NAME] : active;
-	};
-	runtime.getAllTools = () => {
-		const tools: Patchable[] = getAllTools();
-		const program = inMcp.getStore() && tools.find((tool) => tool.name === PROGRAM_TOOL_NAME);
-		return program ? [...tools, { ...program, name: CODEMODE_TOOL_NAME, parameters: codemodeSchema }] : tools;
-	};
-	runtime.setActiveTools = (names: string[]) => {
-		if (inMcp.getStore() && names.includes(CODEMODE_TOOL_NAME) && !getActiveTools().includes(CODEMODE_TOOL_NAME)) {
-			names = [...new Set(names.map((name) => name === CODEMODE_TOOL_NAME ? PROGRAM_TOOL_NAME : name))];
-		}
-		return setActiveTools(names);
-	};
+	const rt = runner.runtime as Patchable, { getActiveTools, getAllTools, setActiveTools } = rt;
+	rt.getActiveTools = () => { const a: string[] = getActiveTools(); return inMcp.getStore() && a.includes(PROGRAM_TOOL_NAME) && !a.includes(CODEMODE_TOOL_NAME) ? [...a, CODEMODE_TOOL_NAME] : a; };
+	rt.getAllTools = () => { const t: Patchable[] = getAllTools(), p = inMcp.getStore() && t.find(x => x.name === PROGRAM_TOOL_NAME); return p ? [...t, { ...p, name: CODEMODE_TOOL_NAME, parameters: codemodeSchema }] : t; };
+	rt.setActiveTools = (names: string[]) => setActiveTools(inMcp.getStore() && names.includes(CODEMODE_TOOL_NAME) && !getActiveTools().includes(CODEMODE_TOOL_NAME)
+		? [...new Set(names.map(n => n === CODEMODE_TOOL_NAME ? PROGRAM_TOOL_NAME : n))] : names);
 }

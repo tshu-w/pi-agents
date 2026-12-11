@@ -4,135 +4,101 @@ import { randomUUID } from 'node:crypto';
 import { relative, resolve } from 'node:path';
 import { discoverRoots, readRootFile, realPath } from '../roots/discovery.mjs';
 import { canonicalPath, lockSnapshot } from '../roots/locks.mjs';
-import { readMains } from '../roots/mains.mjs';
+import { readMains } from '../roots/paths.mjs';
 
 const MARKS_VERSION = 1;
 
 async function readMarks(file) {
   try {
-    const value = JSON.parse(await readFile(file, 'utf8'));
-    if (value?.version === MARKS_VERSION && value.sessions && typeof value.sessions === 'object') return value.sessions;
-  } catch (error) { if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error; }
+    const v = JSON.parse(await readFile(file, 'utf8'));
+    if (v?.version === MARKS_VERSION && v.sessions && typeof v.sessions === 'object') return v.sessions;
+  } catch (e) { if (e.code !== 'ENOENT' && !(e instanceof SyntaxError)) throw e; }
   return {};
 }
 
-export async function markedFiles(paths) {
-  return Object.values(await readMarks(paths.workbench)).flatMap(mark => mark.sessionFile ?? []);
-}
+export const markedFiles = async paths => Object.values(await readMarks(paths.workbench)).flatMap(m => m.sessionFile ?? []);
 
 export async function createSessions(paths, sessionDir) {
-  const marks = await readMarks(paths.workbench);
-  const live = new Map();
+  const marks = await readMarks(paths.workbench), live = new Map();
   let saving = Promise.resolve();
-
-  function save() {
+  const save = () => {
     const data = JSON.stringify({ version: MARKS_VERSION, sessions: marks });
-    saving = saving.then(async () => {
-      const temporary = `${paths.workbench}.${randomUUID()}.tmp`;
-      const file = await open(temporary, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
-      try { await file.writeFile(data); } finally { await file.close(); }
-      await rename(temporary, paths.workbench);
-    }).catch(error => console.error(`[pi-agents] Saving seen marks failed: ${error.message}`));
-    return saving;
-  }
-
-  function files() {
-    return Object.values(marks).flatMap(mark => mark.sessionFile ?? []);
-  }
-
-  function finished(id, turn) {
-    const mark = marks[id] ??= {};
-    if (mark.last && mark.last.at >= turn.at) return false;
+    return saving = saving.then(async () => {
+      const tmp = `${paths.workbench}.${randomUUID()}.tmp`;
+      const f = await open(tmp, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
+      try { await f.writeFile(data); } finally { await f.close(); }
+      await rename(tmp, paths.workbench);
+    }).catch(e => console.error(`[pi-agents] Saving seen marks failed: ${e.message}`));
+  };
+  const files = () => Object.values(marks).flatMap(m => m.sessionFile ?? []);
+  const unseen = m => m?.last && !m.last.quiet && (m.seen ?? 0) < m.last.at;
+  const finished = (id, turn) => {
+    const m = marks[id] ??= {};
+    if (m.last && m.last.at >= turn.at) return false;
     const quiet = turn.by === 'agent' && turn.replied === true && turn.failed !== true;
-    mark.last = { at: turn.at, failed: turn.failed === true, ...(quiet ? { quiet } : {}) };
+    m.last = { at: turn.at, failed: turn.failed === true, ...(quiet && { quiet }) };
     return true;
-  }
-
-  const unseen = mark => mark?.last && !mark.last.quiet && (mark.seen ?? 0) < mark.last.at;
+  };
 
   return {
     update(state) {
       live.set(state.id, { ...state, since: live.get(state.id)?.since ?? new Date().toISOString() });
       let changed = state.turn ? finished(state.id, state.turn) : false;
       if (state.sessionFile && relative(sessionDir, state.sessionFile).startsWith('..') && marks[state.id]?.sessionFile !== state.sessionFile) {
-        (marks[state.id] ??= {}).sessionFile = state.sessionFile;
-        changed = true;
+        (marks[state.id] ??= {}).sessionFile = state.sessionFile; changed = true;
       }
-      if (!state.attached && !marks[state.id]?.listed) {
-        (marks[state.id] ??= {}).listed = true;
-        changed = true;
-      }
-      const mark = marks[state.id];
-      if (state.attached && mark?.last && (mark.seen ?? 0) < mark.last.at) {
-        mark.seen = mark.last.at;
-        changed = true;
-      }
+      if (!state.attached && !marks[state.id]?.listed) { (marks[state.id] ??= {}).listed = true; changed = true; }
+      const m = marks[state.id];
+      if (state.attached && m?.last && (m.seen ?? 0) < m.last.at) { m.seen = m.last.at; changed = true; }
       if (changed) save();
     },
-    end(id, { abnormal = false } = {}) {
-      live.delete(id);
-      if (abnormal && finished(id, { at: Date.now(), failed: true })) save();
-    },
-    show(id) {
-      (marks[id] ??= {}).listed = true;
-      save();
-    },
+    end(id, { abnormal = false } = {}) { live.delete(id); if (abnormal && finished(id, { at: Date.now(), failed: true })) save(); },
+    show(id) { (marks[id] ??= {}).listed = true; save(); },
     see(id, at) {
-      const mark = marks[id];
-      if (!mark?.last) return;
-      if (at === undefined) at = mark.last.at;
-      if (!Number.isFinite(at) || at > mark.last.at || (mark.seen ?? 0) >= at) return;
-      mark.seen = at;
-      save();
+      const m = marks[id];
+      if (!m?.last) return;
+      if (at === undefined) at = m.last.at;
+      if (Number.isFinite(at) && at <= m.last.at && (m.seen ?? 0) < at) { m.seen = at; save(); }
     },
     hide(id) {
-      const mark = marks[id];
-      if (!mark) return;
-      delete mark.listed;
-      if (mark.last) mark.seen = mark.last.at;
-      else delete marks[id];
+      const m = marks[id];
+      if (!m) return;
+      delete m.listed;
+      if (m.last) m.seen = m.last.at; else delete marks[id];
       save();
     },
     files,
     async list({ signal } = {}) {
       const ids = new Set(live.keys());
-      for (const [id, mark] of Object.entries(marks)) {
-        if (mark.listed || unseen(mark)) ids.add(id);
-      }
-      const running = new Set(await Promise.all([...live.values()].flatMap(state => state.sessionFile ? [realPath(state.sessionFile)] : [])));
+      for (const [id, m] of Object.entries(marks)) if (m.listed || unseen(m)) ids.add(id);
+      const running = new Set(await Promise.all([...live.values()].flatMap(s => s.sessionFile ? [realPath(s.sessionFile)] : [])));
       const records = await discoverRoots(sessionDir, { extraFiles: files(), ids, skip: running, signal });
-      const mains = new Map(Object.entries(readMains(paths.mainSession)).map(([name, file]) => [canonicalPath(resolve(file)), name]));
-      const recorded = new Set(await Promise.all(records.map(record => realPath(record.sessionFile))));
-      for (const file of mains.keys()) {
-        if (running.has(file) || recorded.has(file)) continue;
-        const record = await readRootFile(file, { signal });
-        if (record) records.push(record);
+      const mains = new Map(Object.entries(readMains(paths.mainSession)).map(([n, f]) => [canonicalPath(resolve(f)), n]));
+      const recorded = new Set(await Promise.all(records.map(r => realPath(r.sessionFile))));
+      for (const f of mains.keys()) {
+        if (running.has(f) || recorded.has(f)) continue;
+        const r = await readRootFile(f, { signal });
+        if (r) records.push(r);
       }
-      const rows = new Map();
-      const locked = lockSnapshot(paths.locks);
-      for (const record of records) {
+      const rows = new Map(), locked = lockSnapshot(paths.locks);
+      for (const r of records) {
         let status = 'idle';
-        if (!live.has(record.id)) {
-          try { if (locked(await realpath(record.sessionFile), record.id)) status = 'unknown'; }
-          catch (error) { if (error.code === 'ENOENT') continue; throw error; }
+        if (!live.has(r.id)) {
+          try { if (locked(await realpath(r.sessionFile), r.id)) status = 'unknown'; }
+          catch (e) { if (e.code === 'ENOENT') continue; throw e; }
         }
-        rows.set(record.id, { id: record.id, name: record.name, title: record.title, reply: record.reply, cwd: record.cwd, sessionFile: record.sessionFile, updatedAt: record.updatedAt, status });
+        rows.set(r.id, { id: r.id, name: r.name, title: r.title, reply: r.reply, cwd: r.cwd, sessionFile: r.sessionFile, updatedAt: r.updatedAt, status });
       }
-      for (const state of live.values()) {
-        const saved = rows.get(state.id);
+      for (const s of live.values()) {
+        const saved = rows.get(s.id);
         let updatedAt = saved?.updatedAt;
-        if (!updatedAt && state.sessionFile) {
-          try { updatedAt = (await stat(state.sessionFile)).mtime.toISOString(); }
-          catch (error) { if (error.code !== 'ENOENT') throw error; }
-        }
-        rows.set(state.id, { ...saved, ...state, title: state.title ?? saved?.title, reply: state.reply ?? saved?.reply,
-          status: state.blocked ? 'blocked' : state.working ? 'working' : 'idle', running: true, updatedAt: updatedAt ?? state.since });
+        if (!updatedAt && s.sessionFile) try { updatedAt = (await stat(s.sessionFile)).mtime.toISOString(); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+        rows.set(s.id, { ...saved, ...s, title: s.title ?? saved?.title, reply: s.reply ?? saved?.reply, status: s.blocked ? 'blocked' : s.working ? 'working' : 'idle', running: true, updatedAt: updatedAt ?? s.since });
       }
       return [...rows.values()].map(row => {
-        const mark = marks[row.id];
-        const attention = unseen(mark) ? (mark.last.failed ? 'failed' : 'done') : undefined;
+        const m = marks[row.id], attention = unseen(m) ? (m.last.failed ? 'failed' : 'done') : undefined;
         const main = row.sessionFile && mains.get(canonicalPath(resolve(row.sessionFile)));
-        return { ...row, ...(attention ? { attention } : {}), ...(mark?.last ? { finishedAt: mark.last.at } : {}), ...(main ? { main } : {}) };
+        return { ...row, ...(attention && { attention }), ...(m?.last && { finishedAt: m.last.at }), ...(main && { main }) };
       });
     },
     saved: () => saving,

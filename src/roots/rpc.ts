@@ -3,20 +3,12 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { deferred } from "../agents/wait.ts";
 import { admit, agentSession, forwardUI, lane, type Job, type Lane } from "./rpc-patches.ts";
 
 type Patchable = Record<PropertyKey, any>;
-
-export interface RpcChannel {
-	signal: AbortSignal;
-	send(value: object): void;
-	onMessage(listener: (value: any) => void): void;
-}
-
-function textOf(content: unknown): string {
-	if (typeof content === "string") return content;
-	return (content as Patchable[]).filter((part) => part.type === "text" && typeof part.text === "string").map((part) => part.text).join("");
-}
+export interface RpcChannel { signal: AbortSignal; send(value: object): void; onMessage(listener: (value: any) => void): void; }
+let toJsonEvent: ((event: unknown) => object) | undefined;
 
 function branch(manager: SessionManager, leafId: string | null, parentSession: string | undefined): string {
 	const copy = SessionManager.inMemory(manager.getCwd(), undefined, leafId ? [manager.getHeader()!, ...manager.getEntries()] : undefined);
@@ -24,320 +16,178 @@ function branch(manager: SessionManager, leafId: string | null, parentSession: s
 	const header = { ...copy.getHeader()!, parentSession };
 	const file = join(manager.getSessionDir(), `${header.timestamp.replace(/[:.]/g, "-")}_${header.id}.jsonl`);
 	mkdirSync(manager.getSessionDir(), { recursive: true });
-	writeFileSync(file, [header, ...copy.getEntries()].map((entry) => `${JSON.stringify(entry)}\n`).join(""), { flag: "wx" });
+	writeFileSync(file, [header, ...copy.getEntries()].map(e => `${JSON.stringify(e)}\n`).join(""), { flag: "wx" });
 	return file;
 }
 
-let toJsonEvent: ((event: unknown) => object) | undefined;
-
 function whenSettled(session: Patchable, job: Job | undefined, claim?: () => void): Promise<void> {
-	const current = lane(session);
-	const settled = () => session.isIdle && !session._isEmittingAgentSettled && (job ? job.admitting === 0 : current.admitting === 0 && current.deferred === 0);
-	return new Promise((resolve) => {
+	const cur = lane(session);
+	const settled = () => session.isIdle && !session._isEmittingAgentSettled && (job ? job.admitting === 0 : cur.admitting === 0 && cur.deferred === 0);
+	return new Promise(resolve => {
 		let done = false;
-		// The Session's state changes after its events and admissions, so it is checked once they finish.
 		const check = () => setImmediate(() => {
 			if (done || !settled()) return;
-			done = true;
-			unsubscribe();
-			current.changed.delete(check);
-			clearInterval(timer);
-			claim?.();
-			resolve();
+			done = true; unsub(); cur.changed.delete(check); clearInterval(timer); claim?.(); resolve();
 		});
-		const unsubscribe = session.subscribe(check);
-		current.changed.add(check);
-		const timer = setInterval(check, 100);
-		check();
+		const unsub = session.subscribe(check); cur.changed.add(check);
+		const timer = setInterval(check, 100); check();
 	});
 }
 
-async function drain(session: Patchable, current: Lane): Promise<void> {
-	if (current.draining) return;
-	current.draining = true;
+const stopTurn = (s: Patchable) => { if (s.isStreaming ? !s._agentRunAbortRequested : s.isCompacting) void s.abort().catch(() => undefined); };
+
+async function drain(session: Patchable, cur: Lane): Promise<void> {
+	if (cur.draining) return;
+	cur.draining = true;
 	try {
-		while (current.waiting.length > 0) {
+		while (cur.waiting.length) {
 			let job: Job | undefined;
-			await whenSettled(session, undefined, () => { job = current.holder = current.waiting.shift(); });
-			if (job) await run(session, job);
-		}
-	} finally {
-		current.draining = false;
-	}
-}
-
-function stopTurn(session: Patchable): void {
-	if (session.isStreaming ? !session._agentRunAbortRequested : session.isCompacting) void session.abort().catch(() => undefined);
-}
-
-async function run(session: Patchable, job: Job): Promise<void> {
-	let error: string | undefined;
-	const unsubscribe = session.subscribe((event: unknown) => {
-		job.channel.send({ event: toJsonEvent!(event) });
-		if (job.stopped) stopTurn(session);
-	});
-	try {
-		job.channel.send({ start: true });
-		for (const { message, images } of job.prompts) {
-			if (job.stopped || job.channel.signal.aborted) break;
-			for (;;) {
-				try {
-					// A turn started meanwhile, as by an Agent's message, takes the prompt as a follow-up.
-					await new Promise<void>((resolve, reject) => {
-						admit(session as AgentSession, job, message, { images, source: "rpc", streamingBehavior: "followUp", preflightResult: () => resolve() }).then(resolve, reject);
-					});
-					break;
-				} catch (e) {
-					// Another client may have started a compaction before the prompt reached Pi.
-					if (!session.isCompacting || job.stopped) throw e;
+			await whenSettled(session, undefined, () => { job = cur.holder = cur.waiting.shift(); });
+			if (!job) continue;
+			let err: string | undefined;
+			const unsub = session.subscribe((e: unknown) => { job!.channel.send({ event: toJsonEvent!(e) }); if (job!.stopped) stopTurn(session); });
+			try {
+				job.channel.send({ start: true });
+				for (const { message, images } of job.prompts) {
+					if (job.stopped || job.channel.signal.aborted) break;
+					for (;;) {
+						try { await new Promise<void>((res, rej) => { admit(session as AgentSession, job!, message, { images, source: "rpc", streamingBehavior: "followUp", preflightResult: () => res() }).then(res, rej); }); break; }
+						catch (e) { if (!session.isCompacting || job.stopped) throw e; await whenSettled(session, job); }
+					}
 					await whenSettled(session, job);
 				}
-			}
-			await whenSettled(session, job);
+			} catch (e) { err = e instanceof Error ? e.message : String(e); }
+			finally { unsub(); lane(session).holder = undefined; job.end(); job.channel.send(err === undefined ? { end: true } : { end: true, error: err }); }
 		}
-	} catch (e) {
-		error = e instanceof Error ? e.message : String(e);
-	} finally {
-		unsubscribe();
-		lane(session).holder = undefined;
-		job.end();
-		job.channel.send(error === undefined ? { end: true } : { end: true, error });
-	}
+	} finally { cur.draining = false; }
 }
 
+const HANDLERS: Record<string, (cur: Patchable, cmd: Patchable, reply: (v: object) => void) => unknown> = {
+	prompt: (cur, cmd, reply) => {
+		let preflight = false;
+		void cur.prompt(cmd.message, {
+			images: cmd.images, streamingBehavior: cmd.streamingBehavior, source: "rpc",
+			preflightResult: (disposition: string) => { preflight = true; reply({ id: cmd.id, type: "response", command: "prompt", success: true, data: { disposition } }); },
+		}).catch((e: Error) => { if (!preflight) reply({ id: cmd.id, type: "response", command: "prompt", success: false, error: e.message }); });
+	},
+	steer: async (c, m) => ({ disposition: await c.steer(m.message, m.images, { source: "rpc" }) }),
+	follow_up: async (c, m) => ({ disposition: await c.followUp(m.message, m.images, { source: "rpc" }) }),
+	abort: async c => { await c.abort(); },
+	clear_queue: c => c.clearQueue(),
+	get_state: c => ({
+		model: c.model, thinkingLevel: c.thinkingLevel, isStreaming: c.isStreaming, isCompacting: c.isCompacting, steeringMode: c.steeringMode, followUpMode: c.followUpMode,
+		sessionFile: c.sessionFile, sessionId: c.sessionId, sessionName: c.sessionName, autoCompactionEnabled: c.autoCompactionEnabled, messageCount: c.messages.length, pendingMessageCount: c.pendingMessageCount,
+	}),
+	set_model: async (c, m) => {
+		const found = c.modelRuntime.getAvailableSnapshot().find((x: Patchable) => x.provider === m.provider && x.id === m.modelId);
+		if (!found) throw new Error(`Model not found: ${m.provider}/${m.modelId}`);
+		await c.setModel(found); return found;
+	},
+	cycle_model: async c => (await c.cycleModel()) ?? null,
+	get_available_models: c => ({ models: c.modelRuntime.getAvailableSnapshot() }),
+	set_thinking_level: (c, m) => void c.setThinkingLevel(m.level),
+	cycle_thinking_level: c => { const level = c.cycleThinkingLevel(); return level ? { level } : null; },
+	get_available_thinking_levels: c => ({ levels: c.getAvailableThinkingLevels() }),
+	set_steering_mode: (c, m) => void c.setSteeringMode(m.mode),
+	set_follow_up_mode: (c, m) => void c.setFollowUpMode(m.mode),
+	compact: (c, m) => c.compact(m.customInstructions),
+	set_auto_compaction: (c, m) => void c.setAutoCompactionEnabled(m.enabled),
+	set_auto_retry: (c, m) => void c.setAutoRetryEnabled(m.enabled),
+	abort_retry: c => void c.abortRetry(),
+	abort_bash: c => void c.abortBash(),
+	bash: async (c, m) => {
+		const ev = await c.extensionRunner.emitUserBash({ type: "user_bash", command: m.command, excludeFromContext: m.excludeFromContext ?? false, cwd: c.sessionManager.getCwd() });
+		if (ev?.result) { c.recordBashResult(m.command, ev.result, { excludeFromContext: m.excludeFromContext }); return ev.result; }
+		return c.executeBash(m.command, undefined, { excludeFromContext: m.excludeFromContext, id: m.id, operations: ev?.operations });
+	},
+	get_session_stats: c => c.getSessionStats(),
+	export_html: async (c, m) => ({ path: await c.exportToHtml(m.outputPath) }),
+	new_session: (c, m) => ({ cancelled: false, sessionFile: branch(c.sessionManager, null, m.parentSession) }),
+	fork: (c, m) => {
+		const e = c.sessionManager.getEntry(m.entryId);
+		if (e?.type !== "message" || e.message.role !== "user") throw new Error("Invalid entry ID for forking");
+		const text = typeof e.message.content === "string" ? e.message.content : (e.message.content as Patchable[]).filter(p => p.type === "text" && typeof p.text === "string").map(p => p.text).join("");
+		return { text, cancelled: false, sessionFile: branch(c.sessionManager, e.parentId, c.sessionFile) };
+	},
+	clone: c => {
+		const leaf = c.sessionManager.getLeafId();
+		if (!leaf) throw new Error("Cannot clone session: no current entry selected");
+		return { cancelled: false, sessionFile: branch(c.sessionManager, leaf, c.sessionFile) };
+	},
+	get_fork_messages: c => ({ messages: c.getUserMessagesForForking() }),
+	get_entries: (c, m) => {
+		let entries = c.sessionManager.getEntries();
+		if (m.since !== undefined) {
+			const at = entries.findIndex((e: Patchable) => e.id === m.since);
+			if (at === -1) throw new Error(`Entry not found: ${m.since}`);
+			entries = entries.slice(at + 1);
+		}
+		return { entries, leafId: c.sessionManager.getLeafId() };
+	},
+	get_tree: c => ({ tree: c.sessionManager.getTree(), leafId: c.sessionManager.getLeafId() }),
+	get_last_assistant_text: c => ({ text: c.getLastAssistantText() }),
+	set_session_name: (c, m) => { const n = m.name.trim(); if (!n) throw new Error("Session name cannot be empty"); c.setSessionName(n); },
+	get_messages: c => ({ messages: c.messages }),
+	get_commands: c => ({
+		commands: [
+			...c.extensionRunner.getRegisteredCommands().map((x: Patchable) => ({ name: x.invocationName, description: x.description, source: "extension", sourceInfo: x.sourceInfo })),
+			...c.promptTemplates.map((t: Patchable) => ({ name: t.name, description: t.description, source: "prompt", sourceInfo: t.sourceInfo })),
+			...c.resourceLoader.getSkills().skills.map((s: Patchable) => ({ name: `skill:${s.name}`, description: s.description, source: "skill", sourceInfo: s.sourceInfo })),
+		],
+	}),
+};
+
 export function createRpc() {
-	const clients = new Set<RpcChannel>();
-	const printers = new Set<RpcChannel>();
-	let session: Patchable | undefined;
-	let unsubscribe: (() => void) | undefined;
-
-	const success = (id: unknown, command: string, data?: unknown) =>
-		data === undefined ? { id, type: "response", command, success: true } : { id, type: "response", command, success: true, data };
-	const error = (id: unknown, command: string, message: string) => ({ id, type: "response", command, success: false, error: message });
-	const broadcast = (value: object) => { for (const client of clients) client.send(value); };
-
-	// Pi's RPC mode, with `switch_session` left to the client, which moves to the other Session, and
-	// `new_session`, `fork`, and `clone` creating the Session for the client to move to.
-	async function run(command: Patchable, reply: (value: object) => void): Promise<object | undefined> {
-		const current = session!;
-		const id = command.id;
-		switch (command.type) {
-			case "prompt": {
-				let preflightSucceeded = false;
-				void current.prompt(command.message, {
-					images: command.images,
-					streamingBehavior: command.streamingBehavior,
-					source: "rpc",
-					preflightResult: (disposition: string) => {
-						preflightSucceeded = true;
-						reply(success(id, "prompt", { disposition }));
-					},
-				}).catch((e: Error) => { if (!preflightSucceeded) reply(error(id, "prompt", e.message)); });
-				return undefined;
-			}
-			case "steer":
-				return success(id, "steer", { disposition: await current.steer(command.message, command.images, { source: "rpc" }) });
-			case "follow_up":
-				return success(id, "follow_up", { disposition: await current.followUp(command.message, command.images, { source: "rpc" }) });
-			case "abort":
-				await current.abort();
-				return success(id, "abort");
-			case "clear_queue":
-				return success(id, "clear_queue", current.clearQueue());
-			case "get_state":
-				return success(id, "get_state", {
-					model: current.model,
-					thinkingLevel: current.thinkingLevel,
-					isStreaming: current.isStreaming,
-					isCompacting: current.isCompacting,
-					steeringMode: current.steeringMode,
-					followUpMode: current.followUpMode,
-					sessionFile: current.sessionFile,
-					sessionId: current.sessionId,
-					sessionName: current.sessionName,
-					autoCompactionEnabled: current.autoCompactionEnabled,
-					messageCount: current.messages.length,
-					pendingMessageCount: current.pendingMessageCount,
-				});
-			case "set_model": {
-				const model = current.modelRuntime.getAvailableSnapshot().find((m: Patchable) => m.provider === command.provider && m.id === command.modelId);
-				if (!model) return error(id, "set_model", `Model not found: ${command.provider}/${command.modelId}`);
-				await current.setModel(model);
-				return success(id, "set_model", model);
-			}
-			case "cycle_model":
-				return success(id, "cycle_model", (await current.cycleModel()) ?? null);
-			case "get_available_models":
-				return success(id, "get_available_models", { models: current.modelRuntime.getAvailableSnapshot() });
-			case "set_thinking_level":
-				current.setThinkingLevel(command.level);
-				return success(id, "set_thinking_level");
-			case "cycle_thinking_level": {
-				const level = current.cycleThinkingLevel();
-				return success(id, "cycle_thinking_level", level ? { level } : null);
-			}
-			case "get_available_thinking_levels":
-				return success(id, "get_available_thinking_levels", { levels: current.getAvailableThinkingLevels() });
-			case "set_steering_mode":
-				current.setSteeringMode(command.mode);
-				return success(id, "set_steering_mode");
-			case "set_follow_up_mode":
-				current.setFollowUpMode(command.mode);
-				return success(id, "set_follow_up_mode");
-			case "compact":
-				return success(id, "compact", await current.compact(command.customInstructions));
-			case "set_auto_compaction":
-				current.setAutoCompactionEnabled(command.enabled);
-				return success(id, "set_auto_compaction");
-			case "set_auto_retry":
-				current.setAutoRetryEnabled(command.enabled);
-				return success(id, "set_auto_retry");
-			case "abort_retry":
-				current.abortRetry();
-				return success(id, "abort_retry");
-			case "bash": {
-				const eventResult = await current.extensionRunner.emitUserBash({
-					type: "user_bash",
-					command: command.command,
-					excludeFromContext: command.excludeFromContext ?? false,
-					cwd: current.sessionManager.getCwd(),
-				});
-				if (eventResult?.result) {
-					current.recordBashResult(command.command, eventResult.result, { excludeFromContext: command.excludeFromContext });
-					return success(id, "bash", eventResult.result);
-				}
-				return success(id, "bash", await current.executeBash(command.command, undefined, {
-					excludeFromContext: command.excludeFromContext, id, operations: eventResult?.operations,
-				}));
-			}
-			case "abort_bash":
-				current.abortBash();
-				return success(id, "abort_bash");
-			case "get_session_stats":
-				return success(id, "get_session_stats", current.getSessionStats());
-			case "export_html":
-				return success(id, "export_html", { path: await current.exportToHtml(command.outputPath) });
-			case "new_session":
-				return success(id, "new_session", { cancelled: false, sessionFile: branch(current.sessionManager, null, command.parentSession) });
-			case "fork": {
-				const entry = current.sessionManager.getEntry(command.entryId);
-				if (entry?.type !== "message" || entry.message.role !== "user") throw new Error("Invalid entry ID for forking");
-				return success(id, "fork", { text: textOf(entry.message.content), cancelled: false, sessionFile: branch(current.sessionManager, entry.parentId, current.sessionFile) });
-			}
-			case "clone": {
-				const leafId = current.sessionManager.getLeafId();
-				if (!leafId) return error(id, "clone", "Cannot clone session: no current entry selected");
-				return success(id, "clone", { cancelled: false, sessionFile: branch(current.sessionManager, leafId, current.sessionFile) });
-			}
-			case "get_fork_messages":
-				return success(id, "get_fork_messages", { messages: current.getUserMessagesForForking() });
-			case "get_entries": {
-				let entries = current.sessionManager.getEntries();
-				if (command.since !== undefined) {
-					const sinceIndex = entries.findIndex((e: Patchable) => e.id === command.since);
-					if (sinceIndex === -1) return error(id, "get_entries", `Entry not found: ${command.since}`);
-					entries = entries.slice(sinceIndex + 1);
-				}
-				return success(id, "get_entries", { entries, leafId: current.sessionManager.getLeafId() });
-			}
-			case "get_tree":
-				return success(id, "get_tree", { tree: current.sessionManager.getTree(), leafId: current.sessionManager.getLeafId() });
-			case "get_last_assistant_text":
-				return success(id, "get_last_assistant_text", { text: current.getLastAssistantText() });
-			case "set_session_name": {
-				const name = command.name.trim();
-				if (!name) return error(id, "set_session_name", "Session name cannot be empty");
-				current.setSessionName(name);
-				return success(id, "set_session_name");
-			}
-			case "get_messages":
-				return success(id, "get_messages", { messages: current.messages });
-			case "get_commands": {
-				const commands = [
-					...current.extensionRunner.getRegisteredCommands().map((c: Patchable) => ({ name: c.invocationName, description: c.description, source: "extension", sourceInfo: c.sourceInfo })),
-					...current.promptTemplates.map((t: Patchable) => ({ name: t.name, description: t.description, source: "prompt", sourceInfo: t.sourceInfo })),
-					...current.resourceLoader.getSkills().skills.map((s: Patchable) => ({ name: `skill:${s.name}`, description: s.description, source: "skill", sourceInfo: s.sourceInfo })),
-				];
-				return success(id, "get_commands", { commands });
-			}
-			default:
-				return error(id, command.type, `Unknown command: ${command.type}`);
-		}
-	}
-
-	async function handle(channel: RpcChannel, command: Patchable): Promise<void> {
-		// Dialogs are not sent to RPC clients, so there is nothing to answer.
-		if (command?.type === "extension_ui_response") return;
-		const reply = (value: object) => channel.send(value);
-		try {
-			const response = await run(command, reply);
-			if (response) reply(response);
-		} catch (e) {
-			reply(error(command?.id, command?.type, e instanceof Error ? e.message : String(e)));
-		}
-	}
+	const clients = new Set<RpcChannel>(), printers = new Set<RpcChannel>();
+	let session: Patchable | undefined, unsubscribe: (() => void) | undefined;
+	const broadcast = (v: object) => { for (const c of clients) c.send(v); };
 
 	return {
-		async prepare(): Promise<void> {
-			toJsonEvent ??= (await import(pathToFileURL(join(getPackageDir(), "dist/modes/json-event.js")).href)).toJsonEvent;
-		},
-
+		async prepare(): Promise<void> { toJsonEvent ??= (await import(pathToFileURL(join(getPackageDir(), "dist/modes/json-event.js")).href)).toJsonEvent; },
 		open(manager: ExtensionContext["sessionManager"], channel: RpcChannel): { header: unknown } {
-			const current = agentSession(manager);
-			if (!current) throw new Error("The Session is not ready.");
-			if (session !== current) {
-				unsubscribe?.();
-				session = current;
-				unsubscribe = current.subscribe((event) => broadcast(toJsonEvent!(event)));
-				forwardUI(manager, (record) => broadcast({ type: "extension_ui_request", id: randomUUID(), ...record }));
+			const cur = agentSession(manager);
+			if (!cur) throw new Error("The Session is not ready.");
+			if (session !== cur) {
+				unsubscribe?.(); session = cur;
+				unsubscribe = cur.subscribe(e => broadcast(toJsonEvent!(e)));
+				forwardUI(manager, r => broadcast({ type: "extension_ui_request", id: randomUUID(), ...r }));
 			}
 			clients.add(channel);
 			channel.signal.addEventListener("abort", () => clients.delete(channel), { once: true });
-			channel.onMessage((command) => void handle(channel, command));
+			channel.onMessage(async cmd => {
+				let id, type;
+				try {
+					id = cmd?.id; type = cmd?.type;
+					if (type === "extension_ui_response") return;
+					const fn = typeof type === "string" && Object.hasOwn(HANDLERS, type) ? HANDLERS[type] : undefined;
+					if (!fn) return channel.send({ id, type: "response", command: type, success: false, error: `Unknown command: ${type}` });
+					const data = await fn(session!, cmd, v => channel.send(v));
+					if (type !== "prompt") channel.send({ id, type: "response", command: type, success: true, ...(data !== undefined && { data }) });
+				} catch (e) { channel.send({ id, type: "response", command: type, success: false, error: e instanceof Error ? e.message : String(e) }); }
+			});
 			return { header: manager.getHeader() };
 		},
-
 		print(manager: ExtensionContext["sessionManager"], channel: RpcChannel): { header: unknown } {
-			const current = agentSession(manager) as Patchable | undefined;
-			if (!current) throw new Error("The Session is not ready.");
-			const queue = lane(current);
+			const cur = agentSession(manager) as Patchable | undefined;
+			if (!cur) throw new Error("The Session is not ready.");
+			const queue = lane(cur);
 			let job: Job | undefined;
-			const withdraw = () => {
-				const at = job ? queue.waiting.indexOf(job) : -1;
-				if (at < 0) return false;
-				queue.waiting.splice(at, 1);
-				return true;
-			};
+			const withdraw = () => { const at = job ? queue.waiting.indexOf(job) : -1; return at >= 0 && (queue.waiting.splice(at, 1), true); };
 			printers.add(channel);
-			// A client that is gone withdraws its prompts that have not started; its running turn goes on.
-			channel.signal.addEventListener("abort", () => {
-				printers.delete(channel);
-				withdraw();
-			}, { once: true });
-			channel.onMessage((command) => {
-				if (command?.type === "run" && !job) {
-					let end!: () => void;
-					const ended = new Promise<void>((resolve) => { end = resolve; });
-					job = { channel, prompts: command.prompts, stopped: false, admitting: 0, ended, end };
-					queue.waiting.push(job);
-					void drain(current, queue);
-				} else if (command?.type === "stop" && job && !job.stopped) {
+			channel.signal.addEventListener("abort", () => { printers.delete(channel); withdraw(); }, { once: true });
+			channel.onMessage(cmd => {
+				if (cmd?.type === "run" && !job) {
+					const done = deferred();
+					job = { channel, prompts: cmd.prompts, stopped: false, admitting: 0, ended: done.promise, end: done.resolve };
+					queue.waiting.push(job); void drain(cur, queue);
+				} else if (cmd?.type === "stop" && job && !job.stopped) {
 					job.stopped = true;
-					if (withdraw()) channel.send({ end: true });
-					else if (queue.holder === job) stopTurn(current);
+					if (withdraw()) channel.send({ end: true }); else if (queue.holder === job) stopTurn(cur);
 				}
 			});
 			return { header: manager.getHeader() };
 		},
-
 		clients: () => clients.size + printers.size,
-
-		close(): void {
-			unsubscribe?.();
-			unsubscribe = undefined;
-			if (session) forwardUI(session.sessionManager);
-			session = undefined;
-			clients.clear();
-		},
+		close(): void { unsubscribe?.(); unsubscribe = undefined; if (session) forwardUI(session.sessionManager); session = undefined; clients.clear(); },
 	};
 }

@@ -1,44 +1,31 @@
-function fault(code, message, uncertainDelivery = false) {
-  return Object.assign(new Error(message), { code, uncertainDelivery });
-}
+import { fault } from '../roots/paths.mjs';
 
-function bounded(run, { signal, timeoutMs }, interruption) {
+const err = (code, message, uncertainDelivery = false) => fault(code, message, { uncertainDelivery });
+
+function bounded(run, { signal, timeoutMs }, onInterrupt) {
   return new Promise((resolve, reject) => {
     const controller = new AbortController();
     let settled = false, timer;
-    function finish(error, value) {
+    const finish = (e, v) => {
       if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      signal?.removeEventListener('abort', abort);
-      if (error) reject(error); else resolve(value);
-    }
-    function interrupt(code) {
-      const error = interruption(code);
-      finish(error);
-      controller.abort(error);
-    }
+      settled = true; clearTimeout(timer); signal?.removeEventListener('abort', abort);
+      e ? reject(e) : resolve(v);
+    };
+    const interrupt = code => { const e = onInterrupt(code); finish(e); controller.abort(e); };
     const abort = () => interrupt('ABORT_ERR');
-    if (signal?.aborted) { abort(); return; }
+    if (signal?.aborted) return abort();
     signal?.addEventListener('abort', abort, { once: true });
     timer = setTimeout(() => interrupt('ETIMEDOUT'), timeoutMs);
-    try {
-      Promise.resolve(run({ signal: controller.signal, timeoutMs })).then(
-        value => finish(null, value), error => finish(error),
-      );
-    } catch (error) { finish(error); }
+    Promise.resolve().then(() => run({ signal: controller.signal, timeoutMs })).then(v => finish(null, v), finish);
   });
 }
 
-function validateAck(value, message) {
-  if (value?.accepted !== true || value.messageId !== message.id) {
-    throw fault('INVALID_ACK', 'Invalid acknowledgement; the recipient may have received the message', true);
-  }
-  return value;
-}
+const checkAck = (v, m) => {
+  if (v?.accepted !== true || v.messageId !== m.id) throw err('INVALID_ACK', 'Invalid acknowledgement; the recipient may have received the message', true);
+  return v;
+};
 
-const ACK_TIMEOUT_MS = 10000;
-const WAKE_TIMEOUT_MS = 60000;
+const ACK_TIMEOUT_MS = 10000, WAKE_TIMEOUT_MS = 60000;
 export const SEND_TIMEOUT_MS = 2 * ACK_TIMEOUT_MS + WAKE_TIMEOUT_MS;
 
 export function createRouter({ deliverToSession, wake }) {
@@ -48,55 +35,43 @@ export function createRouter({ deliverToSession, wake }) {
     let shared = waking.get(recipient);
     if (!shared) {
       shared = { controller: new AbortController(), waiters: 0, settled: false };
-      shared.pending = bounded(options => Promise.resolve().then(() => {
-        options.signal.throwIfAborted();
-        return wake(recipient, { ...options, launch });
-      }), { signal: shared.controller.signal, timeoutMs: WAKE_TIMEOUT_MS },
-      code => fault(code, `Starting the recipient ${code === 'ABORT_ERR' ? 'was cancelled' : 'timed out'}`))
-        .finally(() => {
-          shared.settled = true;
-          if (waking.get(recipient) === shared) waking.delete(recipient);
-        });
+      shared.pending = bounded(opts => { opts.signal.throwIfAborted(); return wake(recipient, { ...opts, launch }); },
+        { signal: shared.controller.signal, timeoutMs: WAKE_TIMEOUT_MS },
+        code => err(code, `Starting the recipient ${code === 'ABORT_ERR' ? 'was cancelled' : 'timed out'}`))
+        .finally(() => { shared.settled = true; if (waking.get(recipient) === shared) waking.delete(recipient); });
       waking.set(recipient, shared);
     }
     shared.waiters++;
     return new Promise((resolve, reject) => {
-      let finished = false;
-      function finish(error) {
-        if (finished) return;
-        finished = true;
-        signal.removeEventListener('abort', abort);
-        shared.waiters--;
-        if (!shared.waiters && !shared.settled) {
-          if (waking.get(recipient) === shared) waking.delete(recipient);
-          shared.controller.abort();
-        }
-        if (error) reject(error); else resolve();
-      }
+      let done = false;
+      const finish = e => {
+        if (done) return;
+        done = true; signal.removeEventListener('abort', abort);
+        if (!--shared.waiters && !shared.settled) { if (waking.get(recipient) === shared) waking.delete(recipient); shared.controller.abort(); }
+        e ? reject(e) : resolve();
+      };
       const abort = () => finish(signal.reason);
       signal.addEventListener('abort', abort, { once: true });
-      shared.pending.then(() => finish(), error => finish(error));
+      shared.pending.then(() => finish(), finish);
     });
   }
   return {
-    async accept(message, { signal, timeoutMs = SEND_TIMEOUT_MS, launch } = {}) {
+    accept(message, { signal, timeoutMs = SEND_TIMEOUT_MS, launch } = {}) {
       let delivering = false;
-      return bounded(async options => {
-        const deliver = () => deliverToSession(message, { signal: options.signal, timeoutMs: Math.min(options.timeoutMs, ACK_TIMEOUT_MS) });
+      return bounded(async opts => {
+        const deliver = () => deliverToSession(message, { signal: opts.signal, timeoutMs: Math.min(opts.timeoutMs, ACK_TIMEOUT_MS) });
         delivering = true;
-        try {
-          return validateAck(await deliver(), message);
-        } catch (error) {
-          options.signal.throwIfAborted();
-          if (error?.uncertainDelivery || error?.remote || !['ENOENT', 'ECONNREFUSED'].includes(error?.code)) throw error;
+        try { return checkAck(await deliver(), message); }
+        catch (e) {
+          opts.signal.throwIfAborted();
+          if (e?.uncertainDelivery || e?.remote || !['ENOENT', 'ECONNREFUSED'].includes(e?.code)) throw e;
         }
         delivering = false;
-        await wakeOnce(message.recipient, { signal: options.signal, launch });
-        options.signal.throwIfAborted();
+        await wakeOnce(message.recipient, { signal: opts.signal, launch });
+        opts.signal.throwIfAborted();
         delivering = true;
-        return validateAck(await deliver(), message);
-      }, { signal, timeoutMs }, code => fault(code,
-        `${code === 'ABORT_ERR' ? 'Send cancelled' : 'Send timed out'}${delivering ? '; the recipient may have received it' : ''}`, delivering));
+        return checkAck(await deliver(), message);
+      }, { signal, timeoutMs }, code => err(code, `${code === 'ABORT_ERR' ? 'Send cancelled' : 'Send timed out'}${delivering ? '; the recipient may have received it' : ''}`, delivering));
     },
   };
 }

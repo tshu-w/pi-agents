@@ -3,14 +3,9 @@ import { createHash } from 'node:crypto';
 import { closeSync, constants, lstatSync, mkdirSync, openSync, readdirSync, realpathSync, unlinkSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 
-function sessionLabel(key) {
-  if (key.startsWith('id:')) return key.slice(3);
-  return basename(key.slice(5), '.jsonl').split('_').pop();
-}
-
 export class SessionOccupiedError extends Error {
   constructor(sessionId, owner) {
-    const label = sessionLabel(sessionId);
+    const label = sessionId.startsWith('id:') ? sessionId.slice(3) : basename(sessionId.slice(5), '.jsonl').split('_').pop();
     super(`[pi-agents] Session ${label} is in use${owner ? ` (PID ${owner.pid})` : ''}. Quit the other Pi instance.`);
     this.name = 'SessionOccupiedError';
     this.code = 'SESSION_OCCUPIED';
@@ -19,115 +14,73 @@ export class SessionOccupiedError extends Error {
   }
 }
 
-const RETRIES = 3;
-
-function pidAlive(pid) {
-  try { process.kill(pid, 0); return true; }
-  catch (error) { if (error.code === 'ESRCH') return false; if (error.code === 'EPERM') return true; throw error; }
-}
-
-function startOf(pid) {
+const pidAlive = pid => { try { process.kill(pid, 0); return true; } catch (e) { if (e.code === 'ESRCH') return false; if (e.code === 'EPERM') return true; throw e; } };
+const startOf = pid => {
   const ps = spawnSync('/bin/ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } });
   return ps.status === 0 ? Date.parse(ps.stdout.trim()) : NaN;
-}
-
-// The process's own start comes from ps too, since a wrapper may have exec'd Node long after the PID began.
-// Without ps it is unknown (0), and others then trust the PID alone.
+};
 let selfStart;
 const ownStart = () => selfStart ??= startOf(process.pid) || 0;
-
-function alive(owner, isAlive = pidAlive, startedAt = startOf) {
+const alive = (owner, isAlive = pidAlive, startedAt = startOf) => {
   if (owner.pid === process.pid) return owner.start === ownStart();
   if (!isAlive(owner.pid)) return false;
   if (owner.start === 0) return true;
   const started = startedAt(owner.pid);
   return Number.isNaN(started) || Math.abs(owner.start - started) < 3000;
-}
-
-const keyHash = sessionId => createHash('sha256').update(sessionId).digest('hex');
-
-function lockFiles(stateDir, hash) {
-  let names;
-  try { names = readdirSync(stateDir); }
-  catch (error) { if (error.code === 'ENOENT') return []; throw error; }
-  return names.flatMap(name => {
-    const match = /^([0-9a-f]{64})\.(\d+)-(\d+)\.lock$/.exec(name);
-    if (!match || (hash && match[1] !== hash)) return [];
-    const [, key, pid, start] = match;
-    return [{ hash: key, path: join(stateDir, name), owner: { pid: Number(pid), start: Number(start) } }];
-  });
-}
-
-function removeFile(path) {
-  try { unlinkSync(path); } catch (error) { if (error.code !== 'ENOENT') throw error; }
-}
-
+};
+const keyHash = id => createHash('sha256').update(id).digest('hex');
+const rm = p => { try { unlinkSync(p); } catch (e) { if (e.code !== 'ENOENT') throw e; } };
 const pause = new Int32Array(new SharedArrayBuffer(4));
-
-// A process that replaced itself with execve keeps its PID and start but not the lock table below,
-// so the files its previous image left are stale. Each image removes them before its first lock,
-// except those of locks in the table, which an earlier copy of this module may have created.
+const locks = globalThis[Symbol.for('pi-agents.locks')] ??= new Map();
 const cleared = globalThis[Symbol.for('pi-agents.cleared-lock-dirs')] ??= new Set();
 
-function clearPreviousImage(stateDir, owner) {
-  const directory = canonicalPath(stateDir);
-  if (cleared.has(directory)) return;
-  cleared.add(directory);
-  const held = new Set([...locks.keys()].flatMap(key => {
-    const separator = key.indexOf('\n');
-    return key.slice(0, separator) === directory ? [keyHash(key.slice(separator + 1))] : [];
-  }));
-  for (const lock of lockFiles(stateDir)) {
-    if (lock.owner.pid === owner.pid && lock.owner.start === owner.start && !held.has(lock.hash)) removeFile(lock.path);
+function lockFiles(dir, hash) {
+  let names;
+  try { names = readdirSync(dir); } catch (e) { if (e.code === 'ENOENT') return []; throw e; }
+  const out = [];
+  for (const name of names) {
+    const m = /^([0-9a-f]{64})\.(\d+)-(\d+)\.lock$/.exec(name);
+    if (m && (!hash || m[1] === hash)) out.push({ hash: m[1], path: join(dir, name), owner: { pid: +m[2], start: +m[3] } });
   }
+  return out;
 }
 
-function ensureLockDir(stateDir) {
-  const target = resolve(stateDir);
-  mkdirSync(target, { recursive: true, mode: 0o700 });
-  const directory = lstatSync(target);
-  if (!directory.isDirectory() || directory.uid !== process.getuid() || (directory.mode & 0o077) !== 0) {
-    throw new Error(`Lock directory must be a private directory owned by the current user: ${stateDir}`);
+function createLock(dir, sessionId) {
+  const hash = keyHash(sessionId), owner = { pid: process.pid, start: ownStart() };
+  const canon = canonicalPath(dir);
+  if (!cleared.has(canon)) {
+    cleared.add(canon);
+    const held = new Set();
+    for (const k of locks.keys()) { const i = k.indexOf('\n'); if (k.slice(0, i) === canon) held.add(keyHash(k.slice(i + 1))); }
+    for (const l of lockFiles(dir)) if (l.owner.pid === owner.pid && l.owner.start === owner.start && !held.has(l.hash)) rm(l.path);
   }
-  return realpathSync(target);
-}
-
-function createLock(stateDir, sessionId) {
-  const hash = keyHash(sessionId);
-  const owner = { pid: process.pid, start: ownStart() };
-  clearPreviousImage(stateDir, owner);
-  const path = join(stateDir, `${hash}.${owner.pid}-${owner.start}.lock`);
+  const path = join(dir, `${hash}.${owner.pid}-${owner.start}.lock`);
   for (let attempt = 0; ; attempt++) {
     closeSync(openSync(path, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600));
     let other;
-    for (const lock of lockFiles(stateDir, hash)) {
-      if (lock.path === path) continue;
-      if (alive(lock.owner)) other ??= lock;
-      else removeFile(lock.path);
+    for (const l of lockFiles(dir, hash)) {
+      if (l.path === path) continue;
+      if (alive(l.owner)) other ??= l; else rm(l.path);
     }
-    if (!other) return { owner, release() { removeFile(path); } };
-    removeFile(path);
-    if (attempt === RETRIES) throw new SessionOccupiedError(sessionId, other.owner);
+    if (!other) return { owner, release() { rm(path); } };
+    rm(path);
+    if (attempt === 3) throw new SessionOccupiedError(sessionId, other.owner);
     Atomics.wait(pause, 0, 0, 5 + Math.random() * 20);
   }
 }
 
-export function pruneLocks(stateDir) {
-  for (const lock of lockFiles(stateDir)) if (!alive(lock.owner)) removeFile(lock.path);
-}
+export const pruneLocks = dir => { for (const l of lockFiles(dir)) if (!alive(l.owner)) rm(l.path); };
 
-const locks = globalThis[Symbol.for('pi-agents.locks')] ??= new Map();
-
-const tableKey = (stateDir, sessionId) => `${canonicalPath(stateDir)}\n${sessionId}`;
-
-export function acquireLock(options) {
-  const stateDir = ensureLockDir(options.stateDir);
-  const key = `${stateDir}\n${options.sessionId}`;
-  let entry = locks.get(key);
-  if (!entry) {
-    entry = { lock: createLock(stateDir, options.sessionId), refs: 0 };
-    locks.set(key, entry);
+export function acquireLock({ stateDir, sessionId }) {
+  const target = resolve(stateDir);
+  mkdirSync(target, { recursive: true, mode: 0o700 });
+  const info = lstatSync(target);
+  if (!info.isDirectory() || info.uid !== process.getuid() || (info.mode & 0o077)) {
+    throw new Error(`Lock directory must be a private directory owned by the current user: ${stateDir}`);
   }
+  const dir = realpathSync(target), key = `${dir}\n${sessionId}`;
+  let entry = locks.get(key);
+  if (!entry) locks.set(key, entry = { lock: createLock(dir, sessionId), refs: 0 });
   entry.refs++;
   let released = false;
   return {
@@ -135,77 +88,44 @@ export function acquireLock(options) {
     release() {
       if (released) return;
       released = true;
-      if (--entry.refs > 0) return;
-      locks.delete(key);
-      entry.lock.release();
+      if (--entry.refs === 0) { locks.delete(key); entry.lock.release(); }
     },
   };
 }
 
 /** @typedef {string & { readonly __brand: 'CanonicalPath' }} CanonicalPath */
-
-/**
- * @param {string} path
- * @returns {CanonicalPath}
- */
-export function canonicalPath(path) {
-  try { return /** @type {CanonicalPath} */ (realpathSync(path)); }
-  catch (error) {
-    if (error.code !== 'ENOENT') throw error;
-    return /** @type {CanonicalPath} */ (join(canonicalPath(dirname(path)), basename(path)));
-  }
+/** @param {string} p @returns {CanonicalPath} */
+export function canonicalPath(p) {
+  try { return /** @type {CanonicalPath} */ (realpathSync(p)); }
+  catch (e) { if (e.code !== 'ENOENT') throw e; return /** @type {CanonicalPath} */ (join(canonicalPath(dirname(p)), basename(p))); }
 }
 
-export function lockKeys(sessionFile, id) {
-  return [`path:${canonicalPath(sessionFile)}`, ...(id ? [`id:${id}`] : [])];
-}
+export const lockKeys = (file, id) => [`path:${canonicalPath(file)}`, ...(id ? [`id:${id}`] : [])];
 
-function reserveKeys(stateDir, keys) {
-  const held = [];
-  try {
-    for (const sessionId of keys) held.push(acquireLock({ stateDir, sessionId }));
-  } catch (error) {
-    for (const lock of held) lock.release();
-    throw error;
-  }
-  return { release() { for (const lock of held) lock.release(); } };
-}
+export const isLocked = (dir, file, id) => {
+  const canon = canonicalPath(dir);
+  return lockKeys(file, id).some(k => !locks.has(`${canon}\n${k}`) && lockFiles(dir, keyHash(k)).some(l => alive(l.owner)));
+};
 
-function heldElsewhere(stateDir, sessionId) {
-  if (locks.has(tableKey(stateDir, sessionId))) return false;
-  return lockFiles(stateDir, keyHash(sessionId)).some(lock => alive(lock.owner));
-}
-
-export function isLocked(stateDir, sessionFile, id) {
-  return lockKeys(sessionFile, id).some(key => heldElsewhere(stateDir, key));
-}
-
-// For a single listing only. Reservations and direct checks must read the live directory.
-export function lockSnapshot(stateDir) {
+export function lockSnapshot(dir) {
+  const canon = canonicalPath(dir);
   let index;
-  const processes = new Map();
-  const starts = new Map();
-  const isAlive = pid => {
-    if (!processes.has(pid)) processes.set(pid, pidAlive(pid));
-    return processes.get(pid);
-  };
-  const startedAt = pid => {
-    if (!starts.has(pid)) starts.set(pid, startOf(pid));
-    return starts.get(pid);
-  };
-  return (sessionFile, id) => lockKeys(sessionFile, id).some(key => {
-    if (locks.has(tableKey(stateDir, key))) return false;
+  const procs = new Map(), starts = new Map();
+  const isAlive = pid => { if (!procs.has(pid)) procs.set(pid, pidAlive(pid)); return procs.get(pid); };
+  const startedAt = pid => { if (!starts.has(pid)) starts.set(pid, startOf(pid)); return starts.get(pid); };
+  return (file, id) => lockKeys(file, id).some(k => {
+    if (locks.has(`${canon}\n${k}`)) return false;
     if (!index) {
       index = new Map();
-      for (const { hash, owner } of lockFiles(stateDir)) {
-        if (!index.has(hash)) index.set(hash, []);
-        index.get(hash).push(owner);
-      }
+      for (const { hash, owner } of lockFiles(dir)) (index.get(hash) ?? index.set(hash, []).get(hash)).push(owner);
     }
-    return index.get(keyHash(key))?.some(owner => alive(owner, isAlive, startedAt)) ?? false;
+    return index.get(keyHash(k))?.some(o => alive(o, isAlive, startedAt)) ?? false;
   });
 }
 
-export function reserve(stateDir, sessionFile, id) {
-  return reserveKeys(stateDir, lockKeys(sessionFile, id));
+export function reserve(stateDir, file, id) {
+  const held = [];
+  try { for (const sessionId of lockKeys(file, id)) held.push(acquireLock({ stateDir, sessionId })); }
+  catch (e) { for (const l of held) l.release(); throw e; }
+  return { release() { for (const l of held) l.release(); } };
 }

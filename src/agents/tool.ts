@@ -1,26 +1,15 @@
 import { defineTool, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
-import { boundText } from "../output.ts";
-import { rejectFields } from "../params.ts";
+import { boundText, rejectFields } from "../output.ts";
 import { renderTextResult, renderToolCall, startDuration, type DurationState } from "../render-call.ts";
-import { agentSession } from "../roots/rpc-patches.ts";
+import { agentSession, steerQueued } from "../roots/rpc-patches.ts";
 import type { RootRuntime } from "../roots/runtime.ts";
-import { steerQueued, THINKING_LEVELS, type Limits } from "./agents.ts";
-import { waitText } from "./wait.ts";
+import { THINKING_LEVELS, type Limits } from "./agents.ts";
 import { readConversation, storedConversation } from "./read.ts";
-import {
-	deliver,
-	label,
-	modelLabel,
-	nodes,
-	rememberRoots,
-	resolveIn,
-	treeEntries,
-	type AgentNode,
-	type Entry,
-} from "./registry.ts";
+import { deliver, label, modelLabel, nodes, rememberRoots, resolveIn, treeEntries, type AgentNode, type Entry } from "./registry.ts";
 import { listLine, savedModel, searchEntries } from "./search.ts";
+import { waitText } from "./wait.ts";
 
 export function registerAgentTool(
 	pi: ExtensionAPI,
@@ -29,18 +18,16 @@ export function registerAgentTool(
 	const visible = async (self: AgentNode, signal?: AbortSignal): Promise<Entry[]> => {
 		const tree = treeEntries(self.scopeId);
 		if (self.ownerId !== undefined) return tree;
-		const others = (await roots.roots(signal))
-			.filter((root) => !tree.some((entry) => entry.id === root.id))
-			.map((root) => ({ ...root, remote: !nodes.has(root.id) }));
-		rememberRoots(others.map((root) => root.id));
+		const treeIds = new Set(tree.map(e => e.id));
+		const others = (await roots.roots(signal)).filter(r => !treeIds.has(r.id)).map(r => ({ ...r, remote: !nodes.has(r.id) }));
+		rememberRoots(others.map(r => r.id));
 		return [...tree, ...others];
 	};
-
 	const { maxConcurrent, maxOutstanding } = limits;
-	const slotsBusy = `all ${maxConcurrent} slots are busy`;
-	const turnBusy = "its current turn is in progress";
+	const slotsBusy = `all ${maxConcurrent} slots are busy`, turnBusy = "its current turn is in progress";
+	const sending = new WeakMap<AgentNode, Set<Promise<unknown>>>();
 
-	pi.registerTool(waitingForSends(requireNode, defineTool({
+	const tool = defineTool({
 		name: "agent",
 		label: "Agent",
 		renderCall: (args, theme, context) => {
@@ -69,10 +56,7 @@ export function registerAgentTool(
 			entryId: Type.Optional(Type.String({ description: "Entry ID for `read`, to read that entry in full." })),
 		}),
 		async execute(_toolCallId, params, signal, onUpdate, current) {
-			const self = requireNode(current);
-			const agents = self.agents;
-			const caller = { id: self.id, name: self.name() };
-			const ids = () => agents.ids();
+			const self = requireNode(current), agents = self.agents, caller = { id: self.id, name: self.name() };
 			const targets = params.target === undefined ? undefined : Array.isArray(params.target) ? params.target : [params.target];
 			switch (params.action) {
 				case "spawn": {
@@ -83,23 +67,10 @@ export function registerAgentTool(
 						if (self.ownerId !== undefined) throw new Error("Only a root Agent can disown an Agent.");
 						const root = agents.disown({ name: params.name, cwd: params.cwd, model: params.model, thinkingLevel: params.thinkingLevel });
 						await roots.send({ id: root.id, label: root.name }, "followUp", params.message, signal);
-						return {
-							content: [{ type: "text", text: `Agent ${label(root, ids())} started.` }],
-							details: { id: root.id, name: root.name, queued: false },
-						};
+						return { content: [{ type: "text", text: `Agent ${label(root, agents.ids())} started.` }], details: { id: root.id, name: root.name, queued: false } };
 					}
-					const { record, queued } = agents.spawn({
-						name: params.name,
-						message: params.message,
-						cwd: params.cwd,
-						context: params.context,
-						model: params.model,
-						thinkingLevel: params.thinkingLevel,
-					});
-					return {
-						content: [{ type: "text", text: `Agent ${label(record, ids())} ${queued ? `queued: ${slotsBusy}` : "started"}.` }],
-						details: { id: record.id, name: record.name, queued },
-					};
+					const { record, queued } = agents.spawn({ name: params.name, message: params.message, cwd: params.cwd, context: params.context, model: params.model, thinkingLevel: params.thinkingLevel });
+					return { content: [{ type: "text", text: `Agent ${label(record, agents.ids())} ${queued ? `queued: ${slotsBusy}` : "started"}.` }], details: { id: record.id, name: record.name, queued } };
 				}
 				case "send": {
 					rejectFields(params, "send", ["name", "cwd", "context", "model", "thinkingLevel", "timeout", "query", "state", "limit", "offset", "disown", "entryId"]);
@@ -107,114 +78,79 @@ export function registerAgentTool(
 					if (!targets?.length || !params.message?.trim()) throw new Error("send requires target and message");
 					if (targets.length > 1 && delivery !== "write") throw new Error("Only a write can go to several Agents.");
 					const tree = treeEntries(self.scopeId);
-					const candidates = targets.every((target) => tree.some((entry) => entry.id === target)) ? tree : await visible(self, signal);
-					const entries = targets.map((target) => resolveIn(candidates, target));
-					if (entries.some((entry) => entry.id === self.id)) throw new Error("An Agent cannot send to itself.");
+					const cands = targets.every(t => tree.some(e => e.id === t)) ? tree : await visible(self, signal);
+					const entries = targets.map(t => resolveIn(cands, t));
+					if (entries.some(e => e.id === self.id)) throw new Error("An Agent cannot send to itself.");
 					const body = params.message;
-					const send = async (entry: Entry) => {
-						if (!entry.remote) return deliver(caller, entry, delivery, body);
-						return roots.send({ id: entry.id, label: label(entry, ids()) }, delivery, body, signal);
-					};
+					const send = (e: Entry) => !e.remote ? deliver(caller, e, delivery, body) : roots.send({ id: e.id, label: label(e, agents.ids()) }, delivery, body, signal);
 					if (delivery === "write") {
-						for (const entry of entries) await send(entry);
-						return {
-							content: [{ type: "text", text: `Write accepted by ${entries.map((entry) => label(entry, ids())).join(", ")}.` }],
-							details: { ids: entries.map((entry) => entry.id) },
-						};
+						for (const e of entries) await send(e);
+						return { content: [{ type: "text", text: `Write accepted by ${entries.map(e => label(e, agents.ids())).join(", ")}.` }], details: { ids: entries.map(e => e.id) } };
 					}
-					const entry = entries[0]!;
-					const { queued } = await send(entry);
-					return {
-						content: [{ type: "text", text: `Input accepted by ${label(entry, ids())}${queued ? `, queued: ${entry.remote ? turnBusy : slotsBusy}` : ""}.` }],
-						details: { id: entry.id, queued },
-					};
+					const e = entries[0]!, { queued } = await send(e);
+					return { content: [{ type: "text", text: `Input accepted by ${label(e, agents.ids())}${queued ? `, queued: ${e.remote ? turnBusy : slotsBusy}` : ""}.` }], details: { id: e.id, queued } };
 				}
 				case "wait": {
 					rejectFields(params, "wait", ["name", "message", "cwd", "context", "model", "thinkingLevel", "deliverAs", "query", "state", "limit", "offset", "disown", "entryId"]);
-					const selected = targets?.map((target) => agents.ownedTarget(target));
-					// An empty partial result lets the row show the elapsed time.
+					const selected = targets?.map(t => agents.ownedTarget(t));
 					onUpdate?.({ content: [], details: undefined });
 					const session = agentSession(current.sessionManager);
 					const { end, pending } = await agents.wait(selected, params.timeout ?? 300, signal, () => steerQueued(session?.agent));
-					const text = waitText(end, "Agents", `Still running: ${pending.map((agent) => label(agent, ids())).join(", ")}`);
+					const ids = agents.ids();
 					return {
-						content: [{ type: "text", text }],
+						content: [{ type: "text", text: waitText(end, "Agents", `Still running: ${pending.map(a => label(a, ids)).join(", ")}`) }],
 						details: { pending: pending.map(({ id, name }) => ({ id, name })), ...(end === "timedOut" && { timedOut: true }), ...(end === "interrupted" && { interrupted: true }) },
 					};
 				}
 				case "list": {
 					rejectFields(params, "list", ["name", "message", "cwd", "context", "model", "thinkingLevel", "target", "deliverAs", "timeout", "disown", "entryId"]);
-					const offset = params.offset ?? 0;
-					const limit = params.limit ?? 20;
+					const offset = params.offset ?? 0, limit = params.limit ?? 20;
 					if (limit > 200) throw new Error("`limit` must not exceed 200.");
 					const all = await visible(self, signal);
-					const entries = all.filter((entry) => entry.id !== self.id && (!params.state || entry.state === params.state));
-					const items = searchEntries(entries, params.query);
+					const items = searchEntries(all.filter(e => e.id !== self.id && (!params.state || e.state === params.state)), params.query);
 					const page = items.slice(offset, offset + limit);
-					const agents = page.map(({ entry: { id, name, ownerId, state } }) => ({ id, name, ownerId, state }));
-					if (page.length === 0) return { content: [{ type: "text", text: "No matching Agents." }], details: { total: items.length, agents } };
-					const modelOf = (entry: Entry): string | undefined => {
-						const live = nodes.get(entry.id)?.model?.() ?? entry.model;
+					const list = page.map(({ entry: { id, name, ownerId, state } }) => ({ id, name, ownerId, state }));
+					if (!page.length) return { content: [{ type: "text", text: "No matching Agents." }], details: { total: items.length, agents: list } };
+					const allIds = all.map(e => e.id);
+					const modelOf = (e: Entry) => {
+						const live = nodes.get(e.id)?.model?.() ?? e.model;
 						if (live) return live;
-						const saved = savedModel(entry.sessionFile);
-						return saved && modelLabel(saved.provider, saved.modelId,
-							current.modelRegistry.find(saved.provider, saved.modelId)?.reasoning ? saved.thinkingLevel : undefined);
+						const s = savedModel(e.sessionFile);
+						return s && modelLabel(s.provider, s.modelId, current.modelRegistry.find(s.provider, s.modelId)?.reasoning ? s.thinkingLevel : undefined);
 					};
-					const lines = page.map((item) => listLine(item, all.map((entry) => entry.id), modelOf(item.entry)));
-					const remaining = items.length - offset - page.length;
-					if (remaining > 0) lines.push(`[${remaining} more results. Use offset=${offset + page.length} to continue.]`);
+					const lines = page.map(it => listLine(it, allIds, modelOf(it.entry)));
+					const rem = items.length - offset - page.length;
+					if (rem > 0) lines.push(`[${rem} more results. Use offset=${offset + page.length} to continue.]`);
 					const text = boundText(lines.join("\n"), "pi-agents-list");
-					return { content: [{ type: "text", text: text.text }], details: { total: items.length, agents, ...text.details } };
+					return { content: [{ type: "text", text: text.text }], details: { total: items.length, agents: list, ...text.details } };
 				}
 				case "read": {
 					rejectFields(params, "read", ["name", "message", "cwd", "context", "model", "thinkingLevel", "deliverAs", "timeout", "query", "state", "disown"]);
 					if (targets?.length !== 1) throw new Error("read requires one target");
-					// Lines of an entry have no maximum, as history view's.
 					if (params.entryId === undefined && (params.limit ?? 0) > 200) throw new Error("`limit` must not exceed 200.");
-					const all = await visible(self, signal);
-					const entry = resolveIn(all, targets[0]!);
-					const who = label(entry, all.map((each) => each.id));
-					// A Session loaded in this process as it is now; otherwise its file.
-					const conversation = nodes.get(entry.id)?.conversation?.() ?? storedConversation(entry.sessionFile);
-					if (!conversation) throw new Error(`${who} has no stored conversation.`);
-					return readConversation({ id: entry.id, label: who, state: entry.state }, conversation, { limit: params.limit, offset: params.offset, entryId: params.entryId });
+					const all = await visible(self, signal), entry = resolveIn(all, targets[0]!), who = label(entry, all.map(e => e.id));
+					const conv = nodes.get(entry.id)?.conversation?.() ?? storedConversation(entry.sessionFile);
+					if (!conv) throw new Error(`${who} has no stored conversation.`);
+					return readConversation({ id: entry.id, label: who, state: entry.state }, conv, { limit: params.limit, offset: params.offset, entryId: params.entryId });
 				}
 				case "interrupt": {
 					rejectFields(params, "interrupt", ["name", "message", "cwd", "context", "model", "thinkingLevel", "deliverAs", "timeout", "query", "state", "limit", "offset", "disown", "entryId"]);
 					if (targets?.length !== 1) throw new Error("interrupt requires one target");
-					const agent = agents.ownedTarget(targets[0]!);
-					const interrupted = await agents.abort(agent, { silent: true });
-					return {
-						content: [{ type: "text", text: `Agent ${label(agent.record, ids())} ${interrupted ? "interrupted" : "has no turn or queued inputs"}.` }],
-						details: { id: agent.record.id, interrupted },
-					};
+					const agent = agents.ownedTarget(targets[0]!), interrupted = await agents.abort(agent, { silent: true });
+					return { content: [{ type: "text", text: `Agent ${label(agent.record, agents.ids())} ${interrupted ? "interrupted" : "has no turn or queued inputs"}.` }], details: { id: agent.record.id, interrupted } };
 				}
 			}
 		},
-	})));
-}
-
-/**
- * A `wait` first waits for the sends of its Agent that are still resolving their target, as when the host runs the calls
- * of one message in parallel, so that it sees the inputs they send.
- */
-function waitingForSends<T extends { execute(...args: any[]): Promise<unknown> }>(requireNode: (current: ExtensionContext) => AgentNode, definition: T): T {
-	const sending = new WeakMap<AgentNode, Set<Promise<unknown>>>();
-	const execute = definition.execute;
-	return {
-		...definition,
-		async execute(...args: any[]) {
-			const [, params, , , current] = args as [string, { action?: string }, unknown, unknown, ExtensionContext];
-			const self = requireNode(current);
-			const sends = sending.get(self) ?? new Set();
-			sending.set(self, sends);
+	});
+	const origExecute = tool.execute;
+	pi.registerTool({
+		...tool,
+		async execute(id, params: any, signal, onUpdate, current) {
+			const self = requireNode(current), sends = sending.get(self) ?? (sending.set(self, new Set()), sending.get(self)!);
 			if (params.action === "wait") await Promise.allSettled([...sends]);
-			const run = execute.apply(definition, args);
-			if (params.action === "send") {
-				sends.add(run);
-				run.finally(() => sends.delete(run)).catch(() => {});
-			}
+			const run = origExecute.call(tool, id, params, signal, onUpdate, current);
+			if (params.action === "send") { sends.add(run); run.finally(() => sends.delete(run)).catch(() => {}); }
 			return run;
 		},
-	};
+	});
 }

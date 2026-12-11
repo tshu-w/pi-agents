@@ -1,382 +1,241 @@
 import net from 'node:net';
 import { chmodSync, linkSync, lstatSync, mkdirSync, rmSync, unlinkSync } from 'node:fs';
+import { lstat, unlink } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
+import { fault } from './paths.mjs';
 
-const MAX_BYTES = 1024 * 1024;
-// Pi's events on an rpc stream carry whole messages, images included.
-const RPC_MAX_BYTES = 256 * 1024 * 1024;
-const MAX_SOCKET_PATH_BYTES = 103;
-const MAX_PENDING = 64;
-const MAX_CONNECTIONS = 1024;
-const TIMEOUT_MS = 10000;
+const MAX_BYTES = 1024 * 1024, RPC_MAX_BYTES = 256 * 1024 * 1024, TIMEOUT_MS = 10000;
+const utf8 = new TextDecoder('utf-8', { fatal: true });
+const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+const isText = v => typeof v === 'string' && v.trim().length > 0;
+const streamLimit = role => role === 'rpc' || role === 'print' ? RPC_MAX_BYTES : MAX_BYTES;
 
-function fault(code, message) {
-  return Object.assign(new Error(message), { code });
+function checkPath(p) {
+  if (Buffer.byteLength(p, 'utf8') > 103) throw fault('SOCKET_PATH_TOO_LONG', `Unix socket paths must fit within 103 UTF-8 bytes; use a shorter PI_AGENTS_STATE_DIR: ${p}`);
 }
-
-function validateSocketPath(path) {
-  if (Buffer.byteLength(path, 'utf8') > MAX_SOCKET_PATH_BYTES) {
-    throw fault('SOCKET_PATH_TOO_LONG', `Unix socket paths must fit within ${MAX_SOCKET_PATH_BYTES} UTF-8 bytes; use a shorter PI_AGENTS_STATE_DIR: ${path}`);
-  }
+function safeDir(p, create = false) {
+  if (create) try { mkdirSync(p, { mode: 0o700 }); } catch (e) { if (e.code !== 'EEXIST') throw e; }
+  const info = lstatSync(p);
+  if (!info.isDirectory() || info.uid !== process.getuid() || (info.mode & 0o022)) throw fault('UNSAFE_PATH', 'Socket parent must be owned by the current user and not group/world writable');
+  return info;
 }
-
-function stat(path) {
-  try { return lstatSync(path); }
-  catch (error) { if (error.code !== 'ENOENT') throw error; }
-}
-
-function safeDirectory(path, create = false) {
-  if (create) {
-    try { mkdirSync(path, { mode: 0o700 }); }
-    catch (error) { if (error.code !== 'EEXIST') throw error; }
-  }
-  const info = lstatSync(path);
-  if (!info.isDirectory() || info.uid !== process.getuid() || (info.mode & 0o022) !== 0) {
-    throw fault('UNSAFE_PATH', 'Socket parent must be owned by the current user and not group/world writable');
-  }
-}
-
-function privateSocket(path) {
-  safeDirectory(dirname(path));
-  const info = lstatSync(path);
+function privateSocket(p) {
+  safeDir(dirname(p));
+  const info = lstatSync(p);
   if (!info.isSocket() || info.uid !== process.getuid()) throw fault('UNSAFE_PATH', 'Socket must be owned by the current user');
   if ((info.mode & 0o777) !== 0o600) throw fault('SOCKET_MODE', 'Socket must have mode 0600');
 }
 
-const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-const text = value => typeof value === 'string' && value.trim().length > 0;
-
-function validate(value) {
-  if (!record(value)) throw fault('INVALID_REQUEST', 'Expected a request object');
-  if (value.action === 'status') return { action: 'status' };
-  if (value.action === 'stream') {
-    if (!['session', 'workbench', 'rpc', 'print'].includes(value.role)) throw fault('INVALID_REQUEST', 'stream role must be session, workbench, rpc or print');
-    return { action: 'stream', role: value.role };
+function validate(v) {
+  if (!isObj(v)) throw fault('INVALID_REQUEST', 'Expected a request object');
+  if (v.action === 'status') return { action: 'status' };
+  if (v.action === 'stream') {
+    if (!['session', 'workbench', 'rpc', 'print'].includes(v.role)) throw fault('INVALID_REQUEST', 'stream role must be session, workbench, rpc or print');
+    return { action: 'stream', role: v.role };
   }
-  const m = value.message, l = value.launch;
-  if (value.action !== 'deliver' || !record(m) || !text(m.id)
-    || (m.user !== true && (!record(m.sender) || !text(m.sender.id) || (m.sender.name !== undefined && !text(m.sender.name))))
-    || !text(m.recipient) || !text(m.body)) {
+  const m = v.message, l = v.launch;
+  if (v.action !== 'deliver' || !isObj(m) || !isText(m.id)
+    || (m.user !== true && (!isObj(m.sender) || !isText(m.sender.id) || (m.sender.name !== undefined && !isText(m.sender.name))))
+    || !isText(m.recipient) || !isText(m.body)) {
     throw fault('INVALID_REQUEST', 'Expected status or deliver with nonempty message id, sender or user, recipient and body');
   }
-  if (m.deliverAs !== undefined && m.deliverAs !== 'followUp' && m.deliverAs !== 'steer' && m.deliverAs !== 'write') {
-    throw fault('INVALID_REQUEST', 'deliverAs must be followUp, steer or write');
-  }
-  if (l !== undefined && (!record(l) || !text(l.command) || !Array.isArray(l.args) || !l.args.every(arg => typeof arg === 'string')
-    || !record(l.env) || !Object.values(l.env).every(entry => typeof entry === 'string'))) {
+  if (m.deliverAs !== undefined && !['followUp', 'steer', 'write'].includes(m.deliverAs)) throw fault('INVALID_REQUEST', 'deliverAs must be followUp, steer or write');
+  if (l !== undefined && (!isObj(l) || !isText(l.command) || !Array.isArray(l.args) || !l.args.every(a => typeof a === 'string') || !isObj(l.env) || !Object.values(l.env).every(e => typeof e === 'string'))) {
     throw fault('INVALID_REQUEST', 'launch must have a command, string args and a string env');
   }
-  return { action: 'deliver', message: {
-    id: m.id,
-    ...(m.user === true ? { user: true } : { sender: { id: m.sender.id, ...(m.sender.name === undefined ? {} : { name: m.sender.name }) } }),
-    recipient: m.recipient, body: m.body,
-    ...(m.deliverAs === undefined ? {} : { deliverAs: m.deliverAs }),
-  }, ...(l === undefined ? {} : { launch: { command: l.command, args: [...l.args], env: { ...l.env } } }) };
+  return {
+    action: 'deliver',
+    message: {
+      id: m.id, ...(m.user === true ? { user: true } : { sender: { id: m.sender.id, ...(m.sender.name !== undefined && { name: m.sender.name }) } }),
+      recipient: m.recipient, body: m.body, ...(m.deliverAs !== undefined && { deliverAs: m.deliverAs }),
+    },
+    ...(l !== undefined && { launch: { command: l.command, args: [...l.args], env: { ...l.env } } }),
+  };
 }
 
-function encode(value, limit = MAX_BYTES) {
-  const bytes = Buffer.from(`${JSON.stringify(value)}\n`);
+function encode(v, limit = MAX_BYTES) {
+  const bytes = Buffer.from(`${JSON.stringify(v)}\n`);
   if (bytes.length > limit) throw fault('FRAME_TOO_LARGE', `JSONL frame exceeds ${limit / 1024 / 1024} MiB`);
   return bytes;
 }
 
-const streamLimit = role => role === 'rpc' || role === 'print' ? RPC_MAX_BYTES : MAX_BYTES;
-
-function readFrame(socket, done) {
-  let chunks = [], size = 0, finished = false;
-  function finish(error, value) {
-    if (finished) return;
-    finished = true;
-    chunks = [];
-    done(error, value);
-  }
+function readJsonLines(socket, { limit = MAX_BYTES, single = false, onLine, onError }) {
+  let pending = [], size = 0, done = false;
+  const fail = err => { if (!done) { done = true; pending = []; onError(err); } };
   socket.on('data', chunk => {
-    if (finished) return;
-    size += chunk.length;
-    if (size > MAX_BYTES) return finish(fault('FRAME_TOO_LARGE', 'JSONL frame exceeds 1 MiB'));
-    chunks.push(chunk);
-    const newline = chunk.indexOf(10);
-    if (newline < 0) return;
-    if (newline !== chunk.length - 1) return finish(fault('INVALID_FRAME', 'Expected one JSONL frame'));
-    try {
-      const source = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks));
-      const value = JSON.parse(source);
-      finish(null, value);
-    } catch { finish(fault('INVALID_FRAME', 'Invalid JSONL frame')); }
-  });
-  socket.on('end', () => finish(fault('INVALID_FRAME', 'Connection ended before a complete JSONL frame')));
-}
-
-function readLines(socket, onLine, onInvalid, limit) {
-  let pending = [], size = 0;
-  socket.on('data', chunk => {
+    if (done) return;
+    if (single) {
+      if ((size += chunk.length) > limit) return fail(fault('FRAME_TOO_LARGE', 'JSONL frame exceeds 1 MiB'));
+      pending.push(chunk);
+      const nl = chunk.indexOf(10);
+      if (nl < 0) return;
+      if (nl !== chunk.length - 1) return fail(fault('INVALID_FRAME', 'Expected one JSONL frame'));
+      done = true;
+      const buf = pending.length === 1 ? pending[0] : Buffer.concat(pending); pending = [];
+      try { onLine(JSON.parse(utf8.decode(buf))); } catch { onError(fault('INVALID_FRAME', 'Invalid JSONL frame')); }
+      return;
+    }
     let start = 0;
-    for (let newline; (newline = chunk.indexOf(10, start)) >= 0; start = newline + 1) {
-      if (size + (newline - start) + 1 > limit) return onInvalid();
-      const line = Buffer.concat([...pending, chunk.subarray(start, newline)]).toString('utf8');
-      pending = [];
-      size = 0;
-      let value;
-      try { value = JSON.parse(line); } catch { return onInvalid(); }
-      onLine(value);
+    for (let nl; !done && (nl = chunk.indexOf(10, start)) >= 0; start = nl + 1) {
+      if (size + (nl - start) + 1 > limit) return fail(fault('FRAME_TOO_LARGE', 'Line exceeds limit'));
+      const line = pending.length ? Buffer.concat([...pending, chunk.subarray(start, nl)]).toString('utf8') : chunk.toString('utf8', start, nl);
+      pending = []; size = 0;
+      let val; try { val = JSON.parse(line); } catch { return fail(fault('INVALID_FRAME', 'Invalid JSONL frame')); }
+      onLine(val);
     }
-    if (start < chunk.length) {
-      pending.push(chunk.subarray(start));
-      size += chunk.length - start;
-    }
-    if (size > limit) onInvalid();
+    if (start < chunk.length) { pending.push(chunk.subarray(start)); size += chunk.length - start; }
+    if (size > limit) fail(fault('FRAME_TOO_LARGE', 'Line exceeds limit'));
   });
+  if (single) socket.on('end', () => fail(fault('INVALID_FRAME', 'Connection ended before a complete JSONL frame')));
 }
 
-function channel(socket, signal, limit) {
-  const listeners = [];
-  readLines(socket, value => { for (const listener of listeners) listener(value); }, () => socket.destroy(), limit);
-  return {
-    signal,
-    send(value) { if (!socket.destroyed && !socket.writableEnded) socket.write(encode(value, limit)); },
-    onMessage(listener) { listeners.push(listener); },
-    close() { socket.destroy(); },
-  };
-}
-
-function errorFrame(error) {
-  return encode({ ok: false, error: {
-    code: typeof error?.code === 'string' ? error.code : 'HANDLER_ERROR',
-    message: typeof error?.message === 'string' ? error.message.slice(0, 4096) : 'Handler failed',
-    ...(typeof error?.uncertainDelivery === 'boolean' ? { uncertainDelivery: error.uncertainDelivery } : {}),
-  } });
-}
+const errorFrame = e => encode({ ok: false, error: { code: typeof e?.code === 'string' ? e.code : 'HANDLER_ERROR', message: typeof e?.message === 'string' ? e.message.slice(0, 4096) : 'Handler failed', ...(typeof e?.uncertainDelivery === 'boolean' && { uncertainDelivery: e.uncertainDelivery }) } });
 
 let binds = 0;
-
-/**
- * Listens on `socketPath` in a private directory. The socket is bound beside its path and linked there once
- * its mode is set, so clients never find it with another mode. Closing `server` removes only the file it bound,
- * so the caller removes `socketPath`.
- * @param {net.Server} server
- * @param {string} socketPath
- */
 export async function listenPrivate(server, socketPath) {
   const bound = join(dirname(socketPath), `.${process.pid.toString(36)}-${++binds}`);
-  validateSocketPath(bound);
-  // Left by an earlier process with this PID.
-  rmSync(bound, { force: true });
+  checkPath(bound); rmSync(bound, { force: true });
   let linked = false;
   try {
-    await new Promise((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(bound, () => { server.removeListener('error', reject); resolve(); });
-    });
-    chmodSync(bound, 0o600);
-    linkSync(bound, socketPath);
-    linked = true;
-    unlinkSync(bound);
-  } catch (error) {
-    // Node removes the socket file it bound.
-    if (linked) rmSync(socketPath, { force: true });
-    await new Promise(resolve => server.close(resolve));
-    throw error;
-  }
+    await new Promise((res, rej) => { server.once('error', rej); server.listen(bound, () => { server.removeListener('error', rej); res(); }); });
+    chmodSync(bound, 0o600); linkSync(bound, socketPath); linked = true; unlinkSync(bound);
+  } catch (e) { if (linked) rmSync(socketPath, { force: true }); await new Promise(res => server.close(res)); throw e; }
 }
 
-/**
- * @param {string} socketPath
- * @param {{ status: Function, accept: Function, stream?: Function, serialize?: boolean }} handlers
- */
+export async function recoverSocket(path) {
+  let before;
+  try { before = await lstat(path); } catch (e) { if (e.code === 'ENOENT') return; throw e; }
+  if (!before.isSocket() || before.uid !== process.getuid()) throw new Error(`Refusing to replace a non-owned socket: ${path}`);
+  try { await request(path, { action: 'status' }, { timeoutMs: 1000 }); throw new Error(`Another runtime is responding at ${path}`); }
+  catch (e) { if (e.code !== 'ECONNREFUSED') throw e; }
+  const after = await lstat(path);
+  if (after.dev !== before.dev || after.ino !== before.ino) throw new Error(`Socket changed during recovery: ${path}`);
+  await unlink(path);
+}
+
+/** @param {string} socketPath @param {{ status: Function, accept: Function, stream?: Function, serialize?: boolean }} handlers */
 export async function listen(socketPath, { status, accept, stream, serialize = true }) {
-  socketPath = resolve(socketPath);
-  validateSocketPath(socketPath);
-  const parent = dirname(socketPath);
-  safeDirectory(parent, true);
-  // Other users must not reach the socket before its mode is set.
-  if (lstatSync(parent).mode & 0o077) throw fault('UNSAFE_PATH', 'Socket parent must be private to the current user');
-  if (stat(socketPath)) throw fault('EADDRINUSE', 'Socket path already exists');
-  const clients = new Map();
-  const streams = new Set();
-  const queued = new Map();
-  const closedError = Object.assign(fault('SERVER_CLOSED', 'Server is closing; request was not invoked'), { uncertainDelivery: false });
+  socketPath = resolve(socketPath); checkPath(socketPath);
+  if (safeDir(dirname(socketPath), true).mode & 0o077) throw fault('UNSAFE_PATH', 'Socket parent must be private to the current user');
+  try { lstatSync(socketPath); throw fault('EADDRINUSE', 'Socket path already exists'); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  const clients = new Map(), streams = new Set(), queued = new Map();
+  const closedError = fault('SERVER_CLOSED', 'Server is closing; request was not invoked', { uncertainDelivery: false });
   let queue = Promise.resolve(), pending = 0, closing, lastActivity = Date.now();
+
   const server = net.createServer({ allowHalfOpen: true }, socket => {
-    const controller = new AbortController();
-    const { signal } = controller;
-    clients.set(socket, controller);
-    lastActivity = Date.now();
-    function disconnect() {
-      controller.abort();
-      queued.get(socket)?.(signal.reason);
-      queued.delete(socket);
-    }
-    socket.on('error', () => { disconnect(); socket.destroy(); });
+    const controller = new AbortController(), { signal } = controller;
+    clients.set(socket, controller); lastActivity = Date.now();
+    const disconnect = () => { controller.abort(); queued.get(socket)?.(signal.reason); queued.delete(socket); };
     const timer = setTimeout(() => { disconnect(); socket.destroy(); }, TIMEOUT_MS);
-    socket.on('close', () => { disconnect(); clearTimeout(timer); clients.delete(socket); streams.delete(socket); lastActivity = Date.now(); });
-    function respond(error, result) {
+    const respond = (err, result) => {
       if (socket.destroyed || socket.writableEnded) return;
-      let bytes;
-      try { bytes = error ? errorFrame(error) : encode({ ok: true, result }); }
-      catch (failure) { bytes = errorFrame(failure); }
+      let bytes; try { bytes = err ? errorFrame(err) : encode({ ok: true, result }); } catch (f) { bytes = errorFrame(f); }
       socket.end(bytes);
-    }
-    readFrame(socket, (error, value) => {
-      clearTimeout(timer);
-      if (error) return respond(error);
-      let input;
-      try { input = validate(value); }
-      catch (failure) { return respond(failure); }
-      if (input.action === 'stream') {
-        if (!stream) return respond(fault('INVALID_REQUEST', 'Streams are not supported here'));
-        const opened = channel(socket, signal, streamLimit(input.role));
-        const send = opened.send;
-        const early = [];
-        opened.send = value => early.push(value);
-        let result;
-        try { result = stream(input, opened); }
-        catch (failure) { return respond(failure); }
-        streams.add(socket);
-        socket.write(encode({ ok: true, result: { pid: process.pid, ...result } }));
-        opened.send = send;
-        for (const value of early) send(value);
-        return;
-      }
-      if (pending >= MAX_PENDING) return respond(fault('SERVER_BUSY', 'Request queue is full'));
-      pending++;
-      const serialized = serialize && input.action !== 'status';
-      const work = new Promise((resolve, reject) => {
-        queued.set(socket, reject);
-        const invocation = (serialized ? queue : Promise.resolve()).then(async () => {
-          queued.delete(socket);
-          if (closing) throw closedError;
-          signal.throwIfAborted();
-          if (input.action === 'status') return status({ signal });
-          return accept(input.message, { signal, ...(input.launch ? { launch: input.launch } : {}) });
-        });
-        if (serialized) queue = invocation.catch(() => {});
-        invocation.then(resolve, reject).finally(() => { pending--; lastActivity = Date.now(); });
-      });
-      work.then(result => respond(null, result), respond);
+    };
+    socket.on('error', () => { disconnect(); socket.destroy(); });
+    socket.on('close', () => { disconnect(); clearTimeout(timer); clients.delete(socket); streams.delete(socket); lastActivity = Date.now(); });
+    readJsonLines(socket, {
+      single: true,
+      onError: err => { clearTimeout(timer); respond(err); },
+      onLine: value => {
+        clearTimeout(timer);
+        let input; try { input = validate(value); } catch (f) { return respond(f); }
+        if (input.action === 'stream') {
+          if (!stream) return respond(fault('INVALID_REQUEST', 'Streams are not supported here'));
+          const limit = streamLimit(input.role), listeners = [], early = [];
+          readJsonLines(socket, { limit, onLine: v => { for (const fn of listeners) fn(v); }, onError: () => socket.destroy() });
+          const send = v => { if (!socket.destroyed && !socket.writableEnded) socket.write(encode(v, limit)); };
+          const opened = { signal, send: v => early.push(v), onMessage: fn => listeners.push(fn), close: () => socket.destroy() };
+          let result; try { result = stream(input, opened); } catch (f) { return respond(f); }
+          streams.add(socket); socket.write(encode({ ok: true, result: { pid: process.pid, ...result } }));
+          opened.send = send; for (const v of early) send(v); return;
+        }
+        if (pending >= 64) return respond(fault('SERVER_BUSY', 'Request queue is full'));
+        pending++;
+        const serialized = serialize && input.action !== 'status';
+        new Promise((res, rej) => {
+          queued.set(socket, rej);
+          const inv = (serialized ? queue : Promise.resolve()).then(async () => {
+            queued.delete(socket); if (closing) throw closedError; signal.throwIfAborted();
+            return input.action === 'status' ? status({ signal }) : accept(input.message, { signal, ...(input.launch && { launch: input.launch }) });
+          });
+          if (serialized) queue = inv.catch(() => {});
+          inv.then(res, rej).finally(() => { pending--; lastActivity = Date.now(); });
+        }).then(r => respond(null, r), respond);
+      },
     });
-    // Clients keep the write side open until acknowledgement. EOF also signals
-    // sender exit; allowHalfOpen otherwise delays close until the handler returns.
     socket.on('end', () => { disconnect(); socket.destroySoon(); });
   });
-  server.maxConnections = MAX_CONNECTIONS;
+  server.maxConnections = 1024;
   await listenPrivate(server, socketPath);
   return {
-    closeIfDrained() {
-      if (pending || [...clients.keys()].some(socket => !streams.has(socket))) return;
-      return this.close();
-    },
-    closeIfIdle(idleMs) {
-      if (clients.size || pending || Date.now() - lastActivity < idleMs) return;
-      return this.close();
-    },
+    closeIfDrained() { if (!pending && ![...clients.keys()].some(s => !streams.has(s))) return this.close(); },
+    closeIfIdle(idleMs) { if (!clients.size && !pending && Date.now() - lastActivity >= idleMs) return this.close(); },
     close() {
-      if (closing) return closing;
-      closing = Promise.resolve().then(() => new Promise((resolve, reject) => {
-        for (const [socket, reject] of queued) {
-          reject(closedError);
-          if (!socket.destroyed && !socket.writableEnded) socket.end(errorFrame(closedError));
-          socket.destroySoon();
-        }
-        for (const [socket, controller] of clients) {
-          controller.abort();
-          if (!queued.has(socket)) socket.destroy();
-        }
-        queued.clear();
-        // Node removes only the file it bound; the caller holds the lock on the path until then.
-        rmSync(socketPath, { force: true });
-        server.close(error => error ? reject(error) : resolve());
+      return closing ??= Promise.resolve().then(() => new Promise((res, rej) => {
+        for (const [s, reject] of queued) { reject(closedError); if (!s.destroyed && !s.writableEnded) s.end(errorFrame(closedError)); s.destroySoon(); }
+        for (const [s, c] of clients) { c.abort(); if (!queued.has(s)) s.destroy(); }
+        queued.clear(); rmSync(socketPath, { force: true }); server.close(e => e ? rej(e) : res());
       }));
-      return closing;
     },
   };
 }
 
-/**
- * @param {string} socketPath
- * @param {object} input
- * @param {{ signal?: AbortSignal, timeoutMs?: number }} [options]
- * @returns {Promise<any>}
- */
+/** @param {string} socketPath @param {object} input @param {{ signal?: AbortSignal, timeoutMs?: number }} [options] @returns {Promise<any>} */
 export async function request(socketPath, input, { signal, timeoutMs = TIMEOUT_MS } = {}) {
-  const bytes = encode(input);
-  const interrupted = (code, message) => Object.assign(fault(code, message
-    + (input.action === 'deliver' ? '; delivery is uncertain: the recipient may have received it' : '')),
-  { uncertainDelivery: input.action === 'deliver' });
+  const bytes = encode(input), isDeliver = input.action === 'deliver';
+  const interrupted = (code, msg) => fault(code, msg + (isDeliver ? '; delivery is uncertain: the recipient may have received it' : ''), { uncertainDelivery: isDeliver });
   if (signal?.aborted) throw interrupted('ABORT_ERR', 'Request cancelled');
-  socketPath = resolve(socketPath);
-  validateSocketPath(socketPath);
-  privateSocket(socketPath);
-  return new Promise((resolve, reject) => {
+  socketPath = resolve(socketPath); checkPath(socketPath); privateSocket(socketPath);
+  return new Promise((res, rej) => {
     const socket = net.connect(socketPath);
     let settled = false, sent = false;
-    function finish(error, result, remote = false) {
+    const finish = (err, val, remote = false) => {
       if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      signal?.removeEventListener('abort', abort);
-      socket.destroy();
-      if (error) {
-        if (!remote && sent && input.action === 'deliver') error.uncertainDelivery = true;
-        reject(error);
-      } else resolve(result);
-    }
+      settled = true; clearTimeout(timer); signal?.removeEventListener('abort', abort); socket.destroy();
+      if (err) { if (!remote && sent && isDeliver) err.uncertainDelivery = true; rej(err); } else res(val);
+    };
     const abort = () => finish(interrupted('ABORT_ERR', 'Request cancelled'));
     const timer = setTimeout(() => finish(interrupted('ETIMEDOUT', 'Acknowledgement timed out')), timeoutMs);
     signal?.addEventListener('abort', abort, { once: true });
-    socket.on('error', error => finish(error));
+    socket.on('error', finish);
     socket.on('close', () => finish(fault('CONNECTION_CLOSED', 'Connection closed before acknowledgement')));
     socket.on('connect', () => { sent = true; socket.write(bytes); });
-    readFrame(socket, (error, response) => {
-      if (error) return finish(error);
-      if (record(response) && response.ok === true && Object.hasOwn(response, 'result')) return finish(null, response.result);
-      if (record(response) && response.ok === false && record(response.error)
-        && text(response.error.code) && typeof response.error.message === 'string') {
-        const failure = Object.assign(fault(response.error.code, response.error.message), { remote: true });
-        if (typeof response.error.uncertainDelivery === 'boolean') failure.uncertainDelivery = response.error.uncertainDelivery;
-        return finish(failure, undefined, true);
-      }
-      finish(fault('INVALID_RESPONSE', 'Invalid response'));
+    readJsonLines(socket, {
+      single: true, onError: finish,
+      onLine: r => {
+        if (isObj(r) && r.ok === true && Object.hasOwn(r, 'result')) return finish(null, r.result);
+        if (isObj(r) && r.ok === false && isObj(r.error) && isText(r.error.code) && typeof r.error.message === 'string') {
+          return finish(fault(r.error.code, r.error.message, { remote: true, ...(typeof r.error.uncertainDelivery === 'boolean' && { uncertainDelivery: r.error.uncertainDelivery }) }), undefined, true);
+        }
+        finish(fault('INVALID_RESPONSE', 'Invalid response'));
+      },
     });
   });
 }
 
 export function openStream(socketPath, input, { onMessage, onClose }) {
-  socketPath = resolve(socketPath);
-  validateSocketPath(socketPath);
-  privateSocket(socketPath);
-  return new Promise((resolvePromise, reject) => {
-    const socket = net.connect(socketPath);
+  socketPath = resolve(socketPath); checkPath(socketPath); privateSocket(socketPath);
+  return new Promise((res, rej) => {
+    const socket = net.connect(socketPath), limit = streamLimit(input.role);
     let opened = false;
     const timer = setTimeout(() => socket.destroy(fault('ETIMEDOUT', 'Stream was not accepted')), TIMEOUT_MS);
-    socket.on('error', error => { if (!opened) reject(error); });
-    socket.on('close', () => {
-      clearTimeout(timer);
-      if (opened) onClose?.();
-      else reject(fault('CONNECTION_CLOSED', 'Connection closed before the stream opened'));
-    });
+    socket.on('error', e => { if (!opened) rej(e); });
+    socket.on('close', () => { clearTimeout(timer); opened ? onClose?.() : rej(fault('CONNECTION_CLOSED', 'Connection closed before the stream opened')); });
     socket.on('connect', () => socket.write(encode(input)));
-    readLines(socket, response => {
-      if (opened) return onMessage(response);
-      clearTimeout(timer);
-      if (!record(response) || response.ok !== true) {
-        socket.destroy();
-        return reject(fault(response?.error?.code ?? 'INVALID_RESPONSE', response?.error?.message ?? 'Stream was refused'));
-      }
-      opened = true;
-      resolvePromise({
-        result: response.result,
-        send(message) { if (!socket.destroyed && !socket.writableEnded) socket.write(encode(message, streamLimit(input.role))); },
-        close() { socket.destroy(); },
-        end(timeoutMs) {
-          return new Promise(resolve => {
-            if (socket.closed) return resolve();
-            const timer = setTimeout(() => socket.destroy(), timeoutMs);
-            socket.once('close', () => { clearTimeout(timer); resolve(); });
-            socket.end();
-          });
-        },
-        unref() { socket.unref(); },
-      });
-    }, () => socket.destroy(), streamLimit(input.role));
+    readJsonLines(socket, {
+      limit, onError: () => socket.destroy(),
+      onLine: r => {
+        if (opened) return onMessage(r);
+        clearTimeout(timer);
+        if (!isObj(r) || r.ok !== true) { socket.destroy(); return rej(fault(r?.error?.code ?? 'INVALID_RESPONSE', r?.error?.message ?? 'Stream was refused')); }
+        opened = true;
+        res({
+          result: r.result, close: () => socket.destroy(), unref: () => socket.unref(),
+          send: m => { if (!socket.destroyed && !socket.writableEnded) socket.write(encode(m, limit)); },
+          end: ms => new Promise(done => { if (socket.closed) return done(); const t = setTimeout(() => socket.destroy(), ms); socket.once('close', () => { clearTimeout(t); done(); }); socket.end(); }),
+        });
+      },
+    });
   });
 }

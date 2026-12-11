@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-// The `pd` command: runs Pi in a host, attaching this terminal to interactive Pi and connecting
-// non-interactive Pi to the hosted Session; `--no-session` and package commands run Pi directly.
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -8,51 +6,50 @@ import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { styleText } from 'node:util';
-import { attach, holdsFile, hostSessionFile, settledHosts, startHost } from '../src/host/client.mjs';
-import { detachMatcher } from '../src/host/keys.mjs';
-import { discoverRoots, findRoot } from '../src/roots/discovery.mjs';
-import { defaultSessionDir, resolvePath, sessionDir, statePaths } from '../src/roots/paths.mjs';
-import { findExecutableOnPath, piPackage } from '../src/pi.mjs';
 import { markedFiles } from '../src/daemon/sessions.mjs';
-import { readMains } from '../src/roots/mains.mjs';
+import { attach, detachMatcher, holdsFile, hostSessionFile, settledHosts, startHost } from '../src/host/client.mjs';
+import { argGroups } from '../src/host/rpc-client.mjs';
+import { findExecutableOnPath, piPackage } from '../src/pi.mjs';
+import { discoverRoots, findRoot } from '../src/roots/discovery.mjs';
 import { readSessionId } from '../src/roots/guard.mjs';
 import { canonicalPath } from '../src/roots/locks.mjs';
-import { argGroups } from '../src/host/rpc-client.mjs';
+import { defaultSessionDir, readMains, resolvePath, sessionDir, statePaths } from '../src/roots/paths.mjs';
 
+const error = text => styleText('red', text, { stream: process.stderr });
 const real = findExecutableOnPath('pi');
-if (!real) {
-  process.stderr.write(`${error('pd needs Pi: install it so that pi is on PATH.')}\n`);
-  process.exit(1);
-}
+if (!real) { process.stderr.write(`${error('pd needs Pi: install it so that pi is on PATH.')}\n`); process.exit(1); }
+
 let args = process.argv.slice(2);
-const paths = statePaths();
-const dist = file => import(pathToFileURL(join(piPackage(real), 'dist', file)).href);
-// Pi's own parsing, so that `pd` reads every argument as `pi` does.
+const paths = statePaths(), dist = f => import(pathToFileURL(join(piPackage(real), 'dist', f)).href);
 const { parseArgs } = await dist('cli/args.js');
 const { ENV_SESSION_DIR, getAgentDir } = await dist('config.js');
 let parsed = parseArgs(args);
-
 const COMMANDS = new Set(['install', 'remove', 'uninstall', 'update', 'list', 'config', 'auth', 'mcp']);
 
-function runDirectly() {
-  const child = spawn(real, args, { stdio: 'inherit' });
-  // The terminal delivers Ctrl+C to Pi too; Pi decides what it means.
-  process.on('SIGINT', () => {});
-  child.on('exit', (code, signal) => {
-    if (signal) {
-      process.removeAllListeners(signal);
-      process.kill(process.pid, signal);
-    }
-    else process.exit(code);
-  });
+async function sessionDirOption() {
+  const c = parsed.sessionDir || process.env[ENV_SESSION_DIR] || (await dist('core/settings-manager.js')).SettingsManager.create(process.cwd(), getAgentDir()).getSessionDir();
+  return c ? resolvePath(c) : undefined;
 }
 
-function error(text) {
-  return styleText('red', text, { stream: process.stderr });
+async function runningTarget() {
+  let match;
+  const { session, sessionId } = parsed;
+  if (session) {
+    const file = resolve(session), id = readSessionId(file);
+    match = h => h.session && (h.session.id.startsWith(session) || h.session.id === id || holdsFile(h, file));
+  } else if (sessionId && parsed.fork === undefined) {
+    const dir = await sessionDirOption(), file = (await dist('core/session-manager.js')).SessionManager.findById(process.cwd(), sessionId, dir);
+    const expected = dir ?? defaultSessionDir(process.cwd(), getAgentDir());
+    match = h => h.session && (file ? holdsFile(h, file)
+      : h.session.id === sessionId && canonicalPath(dirname(hostSessionFile(h))) === canonicalPath(expected) && h.session.cwd === process.cwd());
+  } else if (parsed.continue) {
+    const configured = await sessionDirOption(), fallback = defaultSessionDir(process.cwd(), getAgentDir()), dir = configured ?? fallback;
+    const file = (await dist('core/session-manager.js')).findMostRecentSession(dir, dir === fallback ? undefined : process.cwd()) ?? undefined;
+    if (file) match = h => holdsFile(h, file);
+  }
+  return match && (await settledHosts(paths, match)).find(match);
 }
 
-
-/** Attaches the terminal to the host at `socket`; `send`, if given, sends messages once attached, and its error is reported once detached. */
 async function attachAndReport(socket, send) {
   const tui = await import(pathToFileURL(createRequire(join(piPackage(real), 'package.json')).resolve('@earendil-works/pi-tui')).href);
   const { KeybindingsManager } = await dist('core/keybindings.js');
@@ -60,176 +57,74 @@ async function attachAndReport(socket, send) {
   const result = await attach(socket, { isDetach: detachMatcher(tui, KeybindingsManager.create(getAgentDir())), onAttach: () => { sent = send?.(); } });
   const failure = await sent;
   if (failure) process.stderr.write(`${error(failure)}\n`);
-  const id = result.session?.id;
   if (result.reason === 'exited') process.exit(failure ? 1 : result.exitCode ?? 0);
-  if (result.reason === 'closed') {
-    process.stderr.write(`${error(`The host stopped unexpectedly. See ${paths.hostLog}`)}\n`);
-    process.exit(1);
-  }
+  if (result.reason === 'closed') { process.stderr.write(`${error(`The host stopped unexpectedly. See ${paths.hostLog}`)}\n`); process.exit(1); }
   if (result.reason === 'takeover') process.stdout.write('Attached in another terminal.\n');
-  process.stdout.write(`${styleText('dim', 'Pi keeps running. To reattach:')} pd attach ${id ?? '<session>'}\n`);
+  process.stdout.write(`${styleText('dim', 'Pi keeps running. To reattach:')} pd attach ${result.session?.id ?? '<session>'}\n`);
   process.exit(failure ? 1 : 0);
 }
 
-/** The running host already holding the Session that `--session`, `--session-id`, or `-c` would open. */
-async function runningTarget() {
-  let running;
-  const { session, sessionId } = parsed;
-  if (session) {
-    const file = resolve(session);
-    // The host may name the file by another path, as through a symlink.
-    const id = readSessionId(file);
-    running = host => host.session && (host.session.id.startsWith(session) || host.session.id === id || holdsFile(host, file));
-  } else if (sessionId && parsed.fork === undefined) {
-    // With `--fork`, the ID names a new Session.
-    const file = await sessionById(sessionId);
-    // A Session without messages has no file yet; its host reports where it will be.
-    const directory = await sessionDirOption() ?? defaultSessionDir(process.cwd(), getAgentDir());
-    running = host => host.session && (file
-      ? holdsFile(host, file)
-      : host.session.id === sessionId && canonicalPath(dirname(hostSessionFile(host))) === canonicalPath(directory) && host.session.cwd === process.cwd());
-  } else if (parsed.continue) {
-    const file = await recentSession();
-    if (file) running = host => holdsFile(host, file);
-  }
-  return running && (await settledHosts(paths, running)).find(running);
-}
-
-/** The Session `-c` continues, chosen by Pi's own `continueRecent` rules. */
-async function recentSession() {
-  const { findMostRecentSession } = await dist('core/session-manager.js');
-  const configured = await sessionDirOption();
-  const fallback = defaultSessionDir(process.cwd(), getAgentDir());
-  const directory = configured ?? fallback;
-  // A configured directory may hold other cwds' Sessions.
-  return findMostRecentSession(directory, directory === fallback ? undefined : process.cwd()) ?? undefined;
-}
-
-/** The Session `--session-id` would open, found by Pi's own rules, if it exists. */
-async function sessionById(id) {
-  const { SessionManager } = await dist('core/session-manager.js');
-  return SessionManager.findById(process.cwd(), id, await sessionDirOption());
-}
-
-/** The session directory configured for Pi in this cwd, as Pi resolves it: `--session-dir`, its environment variable, then its settings. */
-async function sessionDirOption() {
-  const configured = parsed.sessionDir || process.env[ENV_SESSION_DIR] || (await dist('core/settings-manager.js')).SettingsManager.create(process.cwd(), getAgentDir()).getSessionDir();
-  return configured ? resolvePath(configured) : undefined;
-}
-
-async function attachCommand(query) {
-  if (!query) {
-    process.stderr.write(`${error('Usage: pd attach <session>')}\n`);
-    process.exit(2);
-  }
-  const wanted = host => host.session && (host.session.id.startsWith(query) || host.session.name === query);
-  const hosted = (await settledHosts(paths, wanted)).filter(wanted);
-  if (hosted.length === 1) return attachAndReport(hosted[0].socket);
-  let roots = [];
-  if (!hosted.length) {
-    const extraFiles = await markedFiles(paths);
-    const exact = await findRoot(sessionDir(), query, { extraFiles });
-    roots = exact ? [exact] : (await discoverRoots(sessionDir(), { extraFiles }))
-      .filter(root => root.id.startsWith(query) || root.name === query);
-  }
-  const matches = hosted.length ? hosted.map(host => host.session) : roots;
-  if (matches.length !== 1) {
-    process.stderr.write(matches.length
-      ? `${error(`"${query}" matches several Sessions:`)}\n${matches.map(match => `  ${match.id}  ${match.name ?? ''}`).join('\n')}\n`
-      : `${error(`No Session matches "${query}".`)}\n`);
-    process.exit(1);
-  }
-  const [root] = roots;
-  const socket = await startHost(paths, {
-    pi: real, args: ['--session', root.sessionFile], cwd: root.cwd,
-    cols: process.stdout.columns, rows: process.stdout.rows, waitForTerminal: true,
-  });
-  return attachAndReport(socket);
-}
-
-/** Warns about the options a running Session does not apply. */
-function warnIgnored(options) {
-  const ignored = argGroups(parseArgs, options).filter(([option]) => !['--session', '--session-id', '--session-dir', '-c', '--continue'].includes(option)).flat();
+const warnIgnored = opts => {
+  const ignored = argGroups(parseArgs, opts).filter(([o]) => !['--session', '--session-id', '--session-dir', '-c', '--continue'].includes(o)).flat();
   if (ignored.length) process.stderr.write(`${styleText('yellow', `The Session is already running; using it without applying: ${ignored.join(' ')}`, { stream: process.stderr })}\n`);
-}
+};
 
-/** Pi's mode for `args` when it is not interactive: 'text', 'json', or 'rpc'. */
-function headlessMode() {
-  if (parsed.mode === 'json' || parsed.mode === 'rpc') return parsed.mode;
-  if (!interactive || parsed.print) return 'text';
-}
-
-/**
- * Opens the main Agent of the entry `--name` picks (default `main`), from any directory, or starts one if there is none:
- * the default one in `~`, another in the current directory. `--new` starts one even if there is one; `--id` prints its Session ID instead.
- */
-async function openMain() {
+if (args[0] === 'main') {
   const flags = new Set();
-  // Pi does not know these, so it reads a message after one as its value.
-  const groups = argGroups(parseArgs, args.slice(1)).flatMap(([option, ...value]) => {
-    if (!['--new', '--id'].includes(option)) return [[option, ...value]];
-    flags.add(option);
-    return value.length ? [value] : [];
+  const groups = argGroups(parseArgs, args.slice(1)).flatMap(([o, ...v]) => {
+    if (!['--new', '--id'].includes(o)) return [[o, ...v]];
+    flags.add(o); return v.length ? [v] : [];
   });
-  // They name the entry's Session, so options choosing another do not apply.
-  const choosing = groups.find(([option]) => ['--session', '--session-id', '--fork', '-c', '--continue', '-r', '--resume', '--no-session'].includes(option));
-  if (flags.size && choosing) {
-    process.stderr.write(`${error(`pd main ${[...flags].join(' ')} does not take ${choosing[0]}.`)}\n`);
-    process.exit(2);
-  }
-  const named = parseArgs(groups.flat()).name;
-  const name = named ?? 'main';
-  // `--name` picks the entry, so it does not rename the Session.
-  const options = groups.filter(([option]) => !['--name', '-n'].includes(option)).flat();
-  const file = readMains(paths.mainSession)[name];
-  // A main Agent without messages has no file yet, but its host may be running.
-  const holds = host => holdsFile(host, file);
+  const choosing = groups.find(([o]) => ['--session', '--session-id', '--fork', '-c', '--continue', '-r', '--resume', '--no-session'].includes(o));
+  if (flags.size && choosing) { process.stderr.write(`${error(`pd main ${[...flags].join(' ')} does not take ${choosing[0]}.`)}\n`); process.exit(2); }
+  const named = parseArgs(groups.flat()).name, name = named ?? 'main';
+  const options = groups.filter(([o]) => !['--name', '-n'].includes(o)).flat();
+  const file = readMains(paths.mainSession)[name], holds = h => holdsFile(h, file);
   const host = file && !existsSync(file) && (await settledHosts(paths, holds)).find(holds);
   const current = file && (existsSync(file) || host);
   if (flags.has('--id')) {
     const id = current && (host ? host.session.id : readSessionId(file));
-    if (!id) {
-      process.stderr.write(`${error(`No main Agent for "${name}".`)}\n`);
-      process.exit(1);
-    }
-    process.stdout.write(`${id}\n`);
-    process.exit(0);
+    if (!id) { process.stderr.write(`${error(`No main Agent for "${name}".`)}\n`); process.exit(1); }
+    process.stdout.write(`${id}\n`); process.exit(0);
   }
   if (current && !flags.has('--new')) args = ['--session', file, ...options];
-  else {
-    if (named === undefined) process.chdir(homedir());
-    // These go first, as messages may follow `--`; with `=`, `--main` takes no other argument as its value.
-    args = [`--main=${name}`, '--name', name, ...options];
-  }
+  else { if (named === undefined) process.chdir(homedir()); args = [`--main=${name}`, '--name', name, ...options]; }
   parsed = parseArgs(args);
 }
 
-if (args[0] === 'main') await openMain();
 const interactive = process.stdin.isTTY && process.stdout.isTTY;
-if (args[0] === 'attach' && interactive) await attachCommand(args[1]);
-else if (args[0] === 'agents' && interactive) {
-  const { workbench } = await import('../src/workbench.mjs');
-  await workbench({ pi: real, paths, sessionDir: sessionDir() });
-  process.exit(0);
-}
-else if (COMMANDS.has(args[0]) || parsed.help || parsed.version || parsed.export !== undefined || parsed.listModels !== undefined || parsed.noSession) {
-  runDirectly();
-}
-else if (headlessMode()) {
-  const { runHeadless } = await import('../src/host/rpc-client.mjs');
-  await runHeadless({ pi: real, paths, args, mode: headlessMode(), findRunning: runningTarget, warnIgnored });
-}
-else {
-  const running = await runningTarget();
-  let send;
-  if (running) {
-    // Pi already runs this Session: its messages reach it as follow-ups once attached, as Pi sends them once its TUI starts,
-    // and options that would start it differently do not apply.
-    const { startupMessages } = await import('../src/host/rpc-client.mjs');
-    send = await startupMessages({ pi: real, paths, args, running, warnIgnored });
+const headlessMode = parsed.mode === 'json' || parsed.mode === 'rpc' ? parsed.mode : (!interactive || parsed.print) ? 'text' : undefined;
+
+if (args[0] === 'attach' && interactive) {
+  const query = args[1];
+  if (!query) { process.stderr.write(`${error('Usage: pd attach <session>')}\n`); process.exit(2); }
+  const wanted = h => h.session && (h.session.id.startsWith(query) || h.session.name === query);
+  const hosted = (await settledHosts(paths, wanted)).filter(wanted);
+  if (hosted.length === 1) await attachAndReport(hosted[0].socket);
+  const extraFiles = hosted.length ? [] : await markedFiles(paths);
+  const exact = hosted.length ? undefined : await findRoot(sessionDir(), query, { extraFiles });
+  const roots = hosted.length ? [] : exact ? [exact] : (await discoverRoots(sessionDir(), { extraFiles })).filter(r => r.id.startsWith(query) || r.name === query);
+  const matches = hosted.length ? hosted.map(h => h.session) : roots;
+  if (matches.length !== 1) {
+    process.stderr.write(matches.length
+      ? `${error(`"${query}" matches several Sessions:`)}\n${matches.map(m => `  ${m.id}  ${m.name ?? ''}`).join('\n')}\n`
+      : `${error(`No Session matches "${query}".`)}\n`);
+    process.exit(1);
   }
-  const socket = running?.socket ?? await startHost(paths, {
-    pi: real, args, cwd: process.cwd(), cols: process.stdout.columns, rows: process.stdout.rows, waitForTerminal: true,
-  });
+  const socket = await startHost(paths, { pi: real, args: ['--session', roots[0].sessionFile], cwd: roots[0].cwd, cols: process.stdout.columns, rows: process.stdout.rows, waitForTerminal: true });
+  await attachAndReport(socket);
+} else if (args[0] === 'agents' && interactive) {
+  await (await import('../src/workbench.mjs')).workbench({ pi: real, paths, sessionDir: sessionDir() });
+  process.exit(0);
+} else if (COMMANDS.has(args[0]) || parsed.help || parsed.version || parsed.export !== undefined || parsed.listModels !== undefined || parsed.noSession) {
+  const child = spawn(real, args, { stdio: 'inherit' });
+  process.on('SIGINT', () => {});
+  child.on('exit', (code, signal) => signal ? (process.removeAllListeners(signal), process.kill(process.pid, signal)) : process.exit(code));
+} else if (headlessMode) {
+  await (await import('../src/host/rpc-client.mjs')).runHeadless({ pi: real, paths, args, mode: headlessMode, findRunning: runningTarget, warnIgnored });
+} else {
+  const running = await runningTarget();
+  const send = running ? await (await import('../src/host/rpc-client.mjs')).startupMessages({ pi: real, paths, args, running, warnIgnored }) : undefined;
+  const socket = running?.socket ?? await startHost(paths, { pi: real, args, cwd: process.cwd(), cols: process.stdout.columns, rows: process.stdout.rows, waitForTerminal: true });
   await attachAndReport(socket, send);
 }

@@ -1,32 +1,13 @@
 import { ExtensionEditorComponent, type AgentSession, type ExtensionRunner } from "@earendil-works/pi-coding-agent";
 import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
+import { customMessage, MESSAGE_TYPE, nodes } from "../agents/registry.ts";
+import { deferred } from "../agents/wait.ts";
 import type { RpcChannel } from "./rpc.ts";
 
 type Patchable = Record<PropertyKey, any>;
-
-export interface DialogHost {
-	attached(): boolean;
-	onChange(listener: () => void): () => void;
-}
-
-/** A `-p` or `--mode json` client's prompts, which run back to back once the Session is idle. */
-export interface Job {
-	channel: RpcChannel;
-	prompts: { message: string; images?: unknown[] }[];
-	stopped: boolean;
-	admitting: number;
-	ended: Promise<void>;
-	end(): void;
-}
-
-export interface Lane {
-	admitting: number;
-	changed: Set<() => void>;
-	holder?: Job;
-	deferred: number;
-	waiting: Job[];
-	draining: boolean;
-}
+export interface DialogHost { attached(): boolean; onChange(listener: () => void): () => void; }
+export interface Job { channel: RpcChannel; prompts: { message: string; images?: unknown[] }[]; stopped: boolean; admitting: number; ended: Promise<void>; end(): void; }
+export interface Lane { admitting: number; changed: Set<() => void>; holder?: Job; deferred: number; waiting: Job[]; draining: boolean; }
 
 const shared: {
 	patched: boolean;
@@ -43,11 +24,6 @@ export function lane(session: object): Lane {
 	return current;
 }
 
-/**
- * Dialogs wait for an attached terminal: without one they are cancelled at once, and an open one is
- * cancelled when its terminal detaches. Status, widgets, titles, notifications, and editor text also
- * reach the RPC clients.
- */
 function sharedUI(ui: Patchable, manager: object): Patchable {
 	const forward = (record: object) => shared.forwards.get(manager)?.(record);
 	const dialog = <T>(cancelled: T, show: (signal: AbortSignal) => Promise<T>): Promise<T> => {
@@ -58,81 +34,101 @@ function sharedUI(ui: Patchable, manager: object): Patchable {
 		const stop = host.onChange(() => { if (!host.attached()) controller.abort(); });
 		return show(controller.signal).finally(stop);
 	};
-	const either = (signal: AbortSignal, other?: AbortSignal) => other ? AbortSignal.any([signal, other]) : signal;
+	const sig = (a: AbortSignal, b?: AbortSignal) => b ? AbortSignal.any([a, b]) : a;
 	return {
 		...ui,
-		select: (title: string, options: string[], opts?: Patchable) =>
-			dialog(undefined, (signal) => ui.select(title, options, { ...opts, signal: either(signal, opts?.signal) })),
-		confirm: (title: string, message: string, opts?: Patchable) =>
-			dialog(false, (signal) => ui.confirm(title, message, { ...opts, signal: either(signal, opts?.signal) })),
-		input: (title: string, placeholder?: string, opts?: Patchable) =>
-			dialog(undefined, (signal) => ui.input(title, placeholder, { ...opts, signal: either(signal, opts?.signal) })),
-		// Pi's editor dialog, shown as a custom one so that it can be closed.
-		editor: (title: string, prefill?: string) => dialog(undefined, (signal) =>
-			ui.custom((tui: any, _theme: unknown, keybindings: any, done: (result: string | undefined) => void) => {
-				signal.addEventListener("abort", () => done(undefined), { once: true });
-				const command = shared.sessions.get(manager)?.settingsManager.getExternalEditorCommand();
-				return new ExtensionEditorComponent(tui, keybindings, title, prefill, done, () => done(undefined), undefined, command);
-			})),
-		custom: (factory: (...args: any[]) => unknown, options?: unknown) => dialog(undefined, (signal) =>
-			ui.custom((tui: unknown, theme: unknown, keybindings: unknown, done: (result: unknown) => void) => {
-				let cancelled = false;
-				signal.addEventListener("abort", () => { cancelled = true; done(undefined); }, { once: true });
-				// Pi drops a component that arrives after its dialog closed; it is disposed here instead.
-				return Promise.resolve(factory(tui, theme, keybindings, done)).then((component: any) => {
-					if (cancelled) component?.dispose?.();
-					return component;
-				});
-			}, options)),
-		notify(message: string, type?: string) {
-			ui.notify(message, type);
-			forward({ method: "notify", message, notifyType: type });
-		},
-		setStatus(key: string, text: string | undefined) {
-			ui.setStatus(key, text);
-			forward({ method: "setStatus", statusKey: key, statusText: text });
-		},
-		setWidget(key: string, content: unknown, options?: Patchable) {
-			ui.setWidget(key, content, options);
-			if (content === undefined || Array.isArray(content)) forward({ method: "setWidget", widgetKey: key, widgetLines: content, widgetPlacement: options?.placement });
-		},
-		setTitle(title: string) {
-			ui.setTitle(title);
-			forward({ method: "setTitle", title });
-		},
-		pasteToEditor(text: string) {
-			ui.pasteToEditor(text);
-			forward({ method: "set_editor_text", text });
-		},
-		setEditorText(text: string) {
-			ui.setEditorText(text);
-			forward({ method: "set_editor_text", text });
-		},
+		select: (title: string, options: string[], opts?: Patchable) => dialog(undefined, s => ui.select(title, options, { ...opts, signal: sig(s, opts?.signal) })),
+		confirm: (title: string, message: string, opts?: Patchable) => dialog(false, s => ui.confirm(title, message, { ...opts, signal: sig(s, opts?.signal) })),
+		input: (title: string, placeholder?: string, opts?: Patchable) => dialog(undefined, s => ui.input(title, placeholder, { ...opts, signal: sig(s, opts?.signal) })),
+		editor: (title: string, prefill?: string) => dialog(undefined, s => ui.custom((tui: any, _t: unknown, kb: any, done: (r: string | undefined) => void) => {
+			s.addEventListener("abort", () => done(undefined), { once: true });
+			return new ExtensionEditorComponent(tui, kb, title, prefill, done, () => done(undefined), undefined, shared.sessions.get(manager)?.settingsManager.getExternalEditorCommand());
+		})),
+		custom: (factory: (...args: any[]) => unknown, opts?: unknown) => dialog(undefined, s => ui.custom((tui: unknown, theme: unknown, kb: unknown, done: (r: unknown) => void) => {
+			let cancelled = false;
+			s.addEventListener("abort", () => { cancelled = true; done(undefined); }, { once: true });
+			return Promise.resolve(factory(tui, theme, kb, done)).then((c: any) => (cancelled && c?.dispose?.(), c));
+		}, opts)),
+		notify: (message: string, type?: string) => { ui.notify(message, type); forward({ method: "notify", message, notifyType: type }); },
+		setStatus: (key: string, text: string | undefined) => { ui.setStatus(key, text); forward({ method: "setStatus", statusKey: key, statusText: text }); },
+		setWidget: (key: string, content: unknown, opts?: Patchable) => { ui.setWidget(key, content, opts); if (content === undefined || Array.isArray(content)) forward({ method: "setWidget", widgetKey: key, widgetLines: content, widgetPlacement: opts?.placement }); },
+		setTitle: (title: string) => { ui.setTitle(title); forward({ method: "setTitle", title }); },
+		pasteToEditor: (text: string) => { ui.pasteToEditor(text); forward({ method: "set_editor_text", text }); },
+		setEditorText: (text: string) => { ui.setEditorText(text); forward({ method: "set_editor_text", text }); },
 	};
 }
 
-export function agentSession(manager: object): AgentSession | undefined {
-	return shared.sessions.get(manager);
+export const agentSession = (manager: object): AgentSession | undefined => shared.sessions.get(manager);
+export const setDialogHost = (host: DialogHost): void => { shared.host = host; };
+export const admit = (session: AgentSession, job: Job, text: string, options: Patchable): Promise<void> => shared.admit!(session, job, text, options);
+export const forwardUI = (manager: object, forward?: (record: object) => void): void => { forward ? shared.forwards.set(manager, forward) : shared.forwards.delete(manager); };
+
+export function takeQueued(agent: AgentSession["agent"]) {
+	const queues = agent as unknown as Record<"steeringQueue" | "followUpQueue", { messages: any[] }>;
+	const steering = queues.steeringQueue.messages.slice(), followUps = queues.followUpQueue.messages.slice();
+	agent.clearAllQueues();
+	const ours = (m: any): m is Parameters<AgentSession["agent"]["steer"]>[0] & ReturnType<typeof customMessage> => m.role === "custom" && m.customType === MESSAGE_TYPE;
+	for (const m of steering) if (!ours(m)) agent.steer(m);
+	for (const m of followUps) if (!ours(m)) agent.followUp(m);
+	return [...steering, ...followUps].filter(ours);
 }
 
-export function setDialogHost(host: DialogHost): void {
-	shared.host = host;
+export function steerQueued(agent: AgentSession["agent"] | undefined): boolean {
+	return Boolean(agent && (agent as unknown as { steeringQueue: { messages: any[] } }).steeringQueue.messages
+		.some(m => !(m.role === "custom" && m.customType === MESSAGE_TYPE && m.details?.delivery === "write")));
+}
+
+export function installQueuePatches(Session: typeof AgentSession): void {
+	const session = Session.prototype as unknown as Patchable, key = Symbol.for("pi-agents:queue-patched");
+	if (session[key]) return;
+	session[key] = true;
+	const rootNode = (self: AgentSession) => { const n = nodes.get(self.sessionManager.getSessionId()); return n && n.ownerId === undefined ? n : undefined; };
+	const { clearQueue, abort } = session;
+	session.clearQueue = function (this: AgentSession) {
+		if (!rootNode(this)) return clearQueue.call(this);
+		const kept = takeQueued(this.agent), cleared = clearQueue.call(this);
+		for (const m of kept) m.details.delivery === "followUp" ? this.agent.followUp(m) : this.agent.steer(m);
+		return cleared;
+	};
+	session.abort = async function (this: AgentSession) {
+		const node = rootNode(this);
+		if (!node) return abort.call(this);
+		if (this.isStreaming) node.stopped = true;
+		const drain = async () => { for (const m of takeQueued(this.agent)) await this.sendCustomMessage(m, { triggerTurn: false }); };
+		await drain();
+		const res = await abort.call(this);
+		await drain();
+		return res;
+	};
 }
 
 export function installRpcPatches(Session: typeof AgentSession, Runner: typeof ExtensionRunner): void {
 	if (shared.patched) return;
 	shared.patched = true;
 	const session = Session.prototype as Patchable;
-	const bind = session.bindExtensions;
+	const { bindExtensions: bind, prompt, _startRun: startRun } = session;
+	const admissions = new WeakMap<object, Promise<void>>();
+	const admitting = new AsyncLocalStorage<{ session: object; active: boolean; job?: Job }>();
+	const doAdmit = (self: AgentSession, store: { session: object; active: boolean; job?: Job }, text: string, options?: Patchable) => {
+		const cur = lane(self);
+		cur.admitting++;
+		if (store.job) store.job.admitting++;
+		const done = () => {
+			if (!store.active) return;
+			store.active = false;
+			cur.admitting--;
+			if (store.job) store.job.admitting--;
+			for (const fn of cur.changed) fn();
+		};
+		return admitting.run(store, () => prompt.call(self, text, { ...options, preflightResult: (d: string) => { done(); options?.preflightResult?.(d); } })).finally(done);
+	};
+	shared.admit = (self, job, text, options) => doAdmit(self, { session: self, active: true, job }, text, options);
+
 	session.bindExtensions = function (this: Patchable, ...args: unknown[]) {
 		shared.sessions.set(this.sessionManager, this as AgentSession);
-		// Pi runs what it defers until a run settles one at a time, in that run's context; each keeps the context it
-		// was deferred in. One that is not part of the job holding the Session waits for it apart, so that the job's
-		// own run next does not wait for the job to end.
-		const deferred: Patchable = this._deferredSettledActions;
-		deferred.push = (...actions: (() => Promise<unknown>)[]) => Array.prototype.push.apply(deferred, actions.map((action) => {
-			const store = admitting.getStore();
-			const bound = AsyncResource.bind(action);
+		const deferredList: Patchable = this._deferredSettledActions;
+		deferredList.push = (...actions: (() => Promise<unknown>)[]) => Array.prototype.push.apply(deferredList, actions.map((action) => {
+			const store = admitting.getStore(), bound = AsyncResource.bind(action);
 			return () => {
 				const holder = lane(this).holder;
 				if (!holder || (store?.session === this && store.job === holder)) return bound();
@@ -141,83 +137,26 @@ export function installRpcPatches(Session: typeof AgentSession, Runner: typeof E
 		}));
 		return bind.apply(this, args);
 	};
-	// Prompts from the terminal and RPC clients are admitted one at a time, until each starts, queues, or
-	// fails: two that both find the Session idle would both start. A prompt made while one is being
-	// admitted, as by its extension command, is part of it.
-	const prompt = session.prompt;
-	const admissions = new WeakMap<object, Promise<void>>();
-	const admitting = new AsyncLocalStorage<{ session: object; active: boolean; job?: Job }>();
-	const admit = (self: AgentSession, store: { session: object; active: boolean; job?: Job }, text: string, options?: Patchable) => {
-		const current = lane(self);
-		current.admitting++;
-		if (store.job) store.job.admitting++;
-		const admitted = () => {
-			if (!store.active) return;
-			store.active = false;
-			current.admitting--;
-			if (store.job) store.job.admitting--;
-			for (const listener of current.changed) listener();
-		};
-		return admitting.run(store, () => prompt.call(self, text, {
-			...options,
-			preflightResult: (disposition: string) => {
-				admitted();
-				options?.preflightResult?.(disposition);
-			},
-		})).finally(admitted);
-	};
-	shared.admit = (self, job, text, options) => admit(self, { session: self, active: true, job }, text, options);
 	session.prompt = async function (this: AgentSession, text: string, options?: Patchable) {
-		const store = admitting.getStore();
-		if (store?.session === this && store.active) return admit(this, { session: this, active: true, job: store.job }, text, options);
-		const current = lane(this);
-		if (store?.session === this && store.job && store.job === current.holder) return shared.admit!(this, store.job, text, options ?? {});
-		const blocked = () => current.holder && !this.isStreaming;
+		const store = admitting.getStore(), cur = lane(this);
+		if (store?.session === this && store.active) return doAdmit(this, { session: this, active: true, job: store.job }, text, options);
+		if (store?.session === this && store.job && store.job === cur.holder) return shared.admit!(this, store.job, text, options ?? {});
+		const blocked = () => cur.holder && !this.isStreaming;
 		for (;;) {
-			while (blocked()) await current.holder!.ended;
-			let admitted!: () => void;
-			const turn = new Promise<void>((resolve) => { admitted = resolve; });
-			const previous = admissions.get(this) ?? Promise.resolve();
-			admissions.set(this, previous.then(() => turn));
-			await previous;
-			if (blocked()) {
-				admitted();
-				continue;
-			}
-			try {
-				return await admit(this, { session: this, active: true }, text, {
-					...options,
-					preflightResult: (disposition: string) => {
-						admitted();
-						options?.preflightResult?.(disposition);
-					},
-				});
-			} finally {
-				admitted();
-			}
+			while (blocked()) await cur.holder!.ended;
+			const turn = deferred(), prev = admissions.get(this) ?? Promise.resolve();
+			admissions.set(this, prev.then(() => turn.promise));
+			await prev;
+			if (blocked()) { turn.resolve(); continue; }
+			try { return await doAdmit(this, { session: this, active: true }, text, { ...options, preflightResult: (d: string) => { turn.resolve(); options?.preflightResult?.(d); } }); }
+			finally { turn.resolve(); }
 		}
 	};
-	// While a job holds the Session, a run that is not part of it, as one an input hook delayed past the job's turn
-	// or an Agent's message started, waits until the job ends; a run started by then takes its messages as follow-ups.
-	// A run that need not wait starts at once: Pi marks the Session busy only when the run starts.
-	const heldByOtherJob = (self: Patchable): boolean => {
-		const current = lane(self);
-		const store = admitting.getStore();
-		return current.holder !== undefined && (store?.session !== self || store.job !== current.holder);
-	};
-	const waitForJob = async (self: Patchable): Promise<void> => {
-		const current = lane(self);
-		current.deferred++;
-		try {
-			while (current.holder) await current.holder.ended;
-		} finally {
-			current.deferred--;
-		}
-	};
-	const startRun = session._startRun;
+	const heldByOther = (self: Patchable) => { const cur = lane(self), s = admitting.getStore(); return cur.holder !== undefined && (s?.session !== self || s.job !== cur.holder); };
 	session._startRun = async function (this: Patchable, trigger: Patchable, onStarted?: () => void) {
-		if (!heldByOtherJob(this)) return startRun.call(this, trigger, onStarted);
-		do await waitForJob(this); while (heldByOtherJob(this));
+		if (!heldByOther(this)) return startRun.call(this, trigger, onStarted);
+		const cur = lane(this);
+		do { cur.deferred++; try { while (cur.holder) await cur.holder.ended; } finally { cur.deferred--; } } while (heldByOther(this));
 		if (this._isEmittingAgentSettled) return void this._deferredSettledActions.push(() => this._startRun(trigger, onStarted));
 		if (this.isStreaming) {
 			if (trigger.messageType === "custom") this.agent.followUp(trigger.message);
@@ -226,18 +165,8 @@ export function installRpcPatches(Session: typeof AgentSession, Runner: typeof E
 		}
 		return startRun.call(this, trigger, onStarted);
 	};
-	const runner = Runner.prototype as Patchable;
-	const setUIContext = runner.setUIContext;
+	const runner = Runner.prototype as Patchable, setUI = runner.setUIContext;
 	runner.setUIContext = function (this: Patchable, ui: Patchable | undefined, mode: string) {
-		return setUIContext.call(this, ui && mode === "tui" ? sharedUI(ui, this.sessionManager) : ui, mode);
+		return setUI.call(this, ui && mode === "tui" ? sharedUI(ui, this.sessionManager) : ui, mode);
 	};
-}
-
-export function admit(session: AgentSession, job: Job, text: string, options: Patchable): Promise<void> {
-	return shared.admit!(session, job, text, options);
-}
-
-export function forwardUI(manager: object, forward?: (record: object) => void): void {
-	if (forward) shared.forwards.set(manager, forward);
-	else shared.forwards.delete(manager);
 }

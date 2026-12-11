@@ -3,26 +3,20 @@ import { closeSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync }
 import { acquireLock, canonicalPath, SessionOccupiedError } from './locks.mjs';
 import { resolvePath } from './paths.mjs';
 
-export function readSessionId(path) {
-  const header = readSessionHeader(path);
-  return typeof header?.id === 'string' ? header.id : undefined;
-}
+export const readSessionId = path => { const h = readSessionHeader(path); return typeof h?.id === 'string' ? h.id : undefined; };
 
 export function readSessionHeader(path) {
   let fd;
-  try { fd = openSync(path, 'r'); }
-  catch (error) { if (error.code === 'ENOENT') return; throw error; }
+  try { fd = openSync(path, 'r'); } catch (e) { if (e.code === 'ENOENT') return; throw e; }
   try {
     let rest = Buffer.alloc(0);
     for (;;) {
       const chunk = Buffer.alloc(Math.max(65536, rest.length));
       const bytes = readSync(fd, chunk);
-      const data = Buffer.concat([rest, chunk.subarray(0, bytes)]);
+      const data = rest.length ? Buffer.concat([rest, chunk.subarray(0, bytes)]) : chunk.subarray(0, bytes);
       const end = bytes ? data.lastIndexOf(10) + 1 : data.length;
       for (const line of data.subarray(0, end).toString('utf8').split('\n')) {
-        let entry;
-        try { entry = JSON.parse(line); } catch { continue; }
-        if (entry) return entry.type === 'session' ? entry : undefined;
+        try { const entry = JSON.parse(line); if (entry) return entry.type === 'session' ? entry : undefined; } catch {}
       }
       if (!bytes) return;
       rest = data.subarray(end);
@@ -31,198 +25,149 @@ export function readSessionHeader(path) {
 }
 
 const installed = Symbol.for('pi-agents.guard');
-
-export function releaseSession(sm) {
-  Object.getPrototypeOf(sm)[installed]?.release(sm);
-}
+export const releaseSession = sm => Object.getPrototypeOf(sm)[installed]?.release(sm);
 
 export function installGuard({ SessionManager, AgentSession, AgentSessionRuntime, parseSessionEntries, stateDir }) {
   const p = SessionManager.prototype;
   if (Object.hasOwn(p, installed)) return p[installed];
-  const states = new WeakMap();
-  const operations = new AsyncLocalStorage();
+  const states = new WeakMap(), ops = new AsyncLocalStorage();
+  const drop = r => { if (--r.refs === 0) r.lock.release(); };
+  const keys = sm => [`path:${canonicalPath(sm.getSessionFile())}`, `id:${sm.getSessionId()}`];
 
   function state(sm) {
-    let value = states.get(sm);
-    if (!value) {
-      value = { held: new Map(), depth: 0, disposed: false };
-      states.set(sm, value);
-      const scope = operations.getStore();
+    let s = states.get(sm);
+    if (!s) {
+      states.set(sm, s = { held: new Map(), depth: 0, disposed: false });
+      const scope = ops.getStore();
       if (scope?.collect) scope.managers.add(sm);
     }
-    if (value.disposed) throw new Error('Session lock has been released');
-    return value;
-  }
-  function drop(resource) {
-    if (--resource.refs === 0) resource.lock.release();
+    if (s.disposed) throw new Error('Session lock has been released');
+    return s;
   }
   function reserve(held, key) {
     if (held.has(key)) return;
-    const scope = operations.getStore();
-    const borrowed = scope?.borrow?.get(key) ?? scope?.reserved?.get(key);
-    const resource = borrowed ?? { lock: acquireLock({ stateDir, sessionId: key }), refs: 0 };
-    resource.refs++;
-    held.set(key, resource);
+    const scope = ops.getStore();
+    const res = scope?.borrow?.get(key) ?? scope?.reserved?.get(key) ?? { lock: acquireLock({ stateDir, sessionId: key }), refs: 0 };
+    res.refs++;
+    held.set(key, res);
   }
   function reserveFile(held, file) {
     reserve(held, `path:${canonicalPath(file)}`);
     const id = readSessionId(file);
     if (id !== undefined) reserve(held, `id:${id}`);
   }
-  function keys(sm) {
-    return [`path:${canonicalPath(sm.getSessionFile())}`, `id:${sm.getSessionId()}`];
-  }
-  function ensure(sm) {
-    if (!sm.isPersisted()) return;
-    const s = state(sm);
-    for (const key of keys(sm)) reserve(s.held, key);
-  }
+  const ensure = sm => { if (sm.isPersisted()) { const s = state(sm); for (const k of keys(sm)) reserve(s.held, k); } };
   function release(sm) {
-    if (!sm.isPersisted()) return;
-    const s = states.get(sm);
+    const s = sm.isPersisted() && states.get(sm);
     if (!s || s.disposed) return;
     s.disposed = true;
-    for (const resource of s.held.values()) drop(resource);
+    for (const r of s.held.values()) drop(r);
     s.held.clear();
   }
+  const cleanupScope = (scope, keep, clear = false) => {
+    scope.borrow = undefined;
+    for (const r of scope.reserved.values()) drop(r);
+    if (clear) scope.reserved.clear();
+    if (keep !== null) for (const sm of scope.managers) if (sm !== keep) release(sm);
+  };
+
   for (const name of ['_setSessionFile', 'newSession', '_loadEntries', 'createBranchedSession']) {
-    const original = p[name];
+    const orig = p[name];
     p[name] = function (...args) {
-      if (!this.isPersisted()) return original.apply(this, args);
+      if (!this.isPersisted()) return orig.apply(this, args);
       const s = state(this);
-      if (s.depth) return original.apply(this, args);
-      const snapshot = Object.fromEntries(Object.entries(this).map(([key, value]) => [key, value instanceof Map ? new Map(value) : value]));
+      if (s.depth) return orig.apply(this, args);
+      const snap = Object.fromEntries(Object.entries(this).map(([k, v]) => [k, v instanceof Map ? new Map(v) : v]));
       const oldKeys = new Set(s.held.keys());
       s.depth++;
       try {
-        if (name === '_setSessionFile') {
-          const file = resolvePath(args[0]);
-          // Native loading can repair trailing newlines before migration.
-          reserveFile(s.held, file);
-        }
-        const result = original.apply(this, args);
+        if (name === '_setSessionFile') reserveFile(s.held, resolvePath(args[0]));
+        const result = orig.apply(this, args);
         ensure(this);
         const keep = new Set(keys(this));
-        for (const [key, resource] of s.held) {
-          if (!keep.has(key)) { drop(resource); s.held.delete(key); }
-        }
+        for (const [k, r] of s.held) if (!keep.has(k)) { drop(r); s.held.delete(k); }
         return result;
-      } catch (error) {
-        Object.assign(this, snapshot);
-        for (const [key, resource] of s.held) {
-          if (!oldKeys.has(key)) { drop(resource); s.held.delete(key); }
-        }
-        throw error;
+      } catch (e) {
+        Object.assign(this, snap);
+        for (const [k, r] of s.held) if (!oldKeys.has(k)) { drop(r); s.held.delete(k); }
+        throw e;
       } finally {
         s.depth--;
-        if (name === '_setSessionFile' && operations.getStore()) operations.getStore().borrow = undefined;
+        if (name === '_setSessionFile' && ops.getStore()) ops.getStore().borrow = undefined;
       }
     };
   }
   for (const name of ['_persist', '_rewriteFile']) {
-    const original = p[name];
-    p[name] = function (...args) { ensure(this); return original.apply(this, args); };
+    const orig = p[name];
+    p[name] = function (...args) { ensure(this); return orig.apply(this, args); };
   }
+
   const open = SessionManager.open;
   SessionManager.open = function (file, ...args) {
-    const parent = operations.getStore();
+    const parent = ops.getStore();
     const scope = { managers: parent?.managers ?? new Set(), reserved: new Map(parent?.reserved), borrow: parent?.borrow, collect: parent?.collect ?? true };
-    for (const resource of scope.reserved.values()) resource.refs++;
-    return operations.run(scope, () => {
+    for (const r of scope.reserved.values()) r.refs++;
+    return ops.run(scope, () => {
       let result;
-      try {
-        reserveFile(scope.reserved, resolvePath(file));
-        result = open.call(this, file, ...args);
-        return result;
-      } finally {
-        if (parent) {
-          parent.borrow = undefined;
-          for (const resource of parent.reserved.values()) drop(resource);
-          parent.reserved.clear();
-        }
-        for (const resource of scope.reserved.values()) drop(resource);
-        if (!parent) for (const sm of scope.managers) if (sm !== result) release(sm);
+      try { reserveFile(scope.reserved, resolvePath(file)); return result = open.call(this, file, ...args); }
+      finally {
+        if (parent) cleanupScope(parent, null, true);
+        cleanupScope(scope, parent ? null : result);
       }
     });
   };
+
   SessionManager.forkFrom = function (source, cwd, dir, options) {
     const scope = { managers: new Set(), reserved: new Map(), collect: true };
-    return operations.run(scope, () => {
+    return ops.run(scope, () => {
       let result;
       try {
-        const sourcePath = resolvePath(source);
-        const entries = parseSessionEntries(readFileSync(sourcePath, 'utf8')).filter(Boolean);
-        if (entries[0]?.type !== 'session' || typeof entries[0].id !== 'string') throw new Error(`Cannot fork: invalid session: ${sourcePath}`);
-        // Native forkFrom writes before constructing its manager. Create the native
-        // manager first so both its generated path and ID are reserved before IO.
+        const src = resolvePath(source);
+        const entries = parseSessionEntries(readFileSync(src, 'utf8')).filter(Boolean);
+        if (entries[0]?.type !== 'session' || typeof entries[0].id !== 'string') throw new Error(`Cannot fork: invalid session: ${src}`);
         const manager = SessionManager.create(cwd, dir, options);
-        const header = { ...manager.getHeader(), parentSession: sourcePath };
-        const content = [header, ...entries.filter(entry => entry.type !== 'session')];
+        const content = [{ ...manager.getHeader(), parentSession: src }, ...entries.filter(e => e.type !== 'session')];
         mkdirSync(manager.getSessionDir(), { recursive: true });
-        writeFileSync(manager.getSessionFile(), `${content.map(entry => JSON.stringify(entry)).join('\n')}\n`, { flag: 'wx' });
+        writeFileSync(manager.getSessionFile(), `${content.map(e => JSON.stringify(e)).join('\n')}\n`, { flag: 'wx' });
         manager.setSessionFile(manager.getSessionFile());
-        result = manager;
-        return result;
-      } finally {
-        for (const resource of scope.reserved.values()) drop(resource);
-        for (const sm of scope.managers) if (sm !== result) release(sm);
-      }
+        return result = manager;
+      } finally { cleanupScope(scope, result); }
     });
   };
+
   const dispose = AgentSession.prototype.dispose;
-  AgentSession.prototype.dispose = function (...args) {
-    const result = dispose.apply(this, args);
-    release(this.sessionManager);
-    return result;
-  };
+  AgentSession.prototype.dispose = function (...args) { const r = dispose.apply(this, args); release(this.sessionManager); return r; };
+
   const rp = AgentSessionRuntime.prototype;
-  const teardown = rp.teardownCurrent;
-  rp.teardownCurrent = function (...args) {
-    const scope = operations.getStore();
-    if (scope) scope.collect = false;
-    return teardown.apply(this, args);
-  };
-  const beforeFork = rp.emitBeforeFork;
+  const teardown = rp.teardownCurrent, beforeFork = rp.emitBeforeFork, beforeSwitch = rp.emitBeforeSwitch;
+  rp.teardownCurrent = function (...args) { const s = ops.getStore(); if (s) s.collect = false; return teardown.apply(this, args); };
   rp.emitBeforeFork = async function (...args) {
-    const result = await beforeFork.apply(this, args);
-    const scope = operations.getStore();
-    if (!result.cancelled && scope?.kind === 'fork') {
-      scope.collect = true;
-      scope.borrow = state(this.session.sessionManager).held;
-    }
-    return result;
+    const r = await beforeFork.apply(this, args), s = ops.getStore();
+    if (!r.cancelled && s?.kind === 'fork') { s.collect = true; s.borrow = state(this.session.sessionManager).held; }
+    return r;
   };
-  const beforeSwitch = rp.emitBeforeSwitch;
   rp.emitBeforeSwitch = async function (...args) {
-    const result = await beforeSwitch.apply(this, args);
-    const scope = operations.getStore();
-    if (!result.cancelled && scope) scope.collect = true;
-    if (!result.cancelled && scope?.kind === 'importFromJsonl') {
-      const file = resolvePath(scope.input);
-      reserveFile(scope.reserved, file);
-      reserve(scope.reserved, `path:${canonicalPath(resolvePath(args[1]))}`);
+    const r = await beforeSwitch.apply(this, args), s = ops.getStore();
+    if (!r.cancelled && s) s.collect = true;
+    if (!r.cancelled && s?.kind === 'importFromJsonl') {
+      reserveFile(s.reserved, resolvePath(s.input));
+      reserve(s.reserved, `path:${canonicalPath(resolvePath(args[1]))}`);
     }
-    return result;
+    return r;
   };
   for (const kind of ['switchSession', 'newSession', 'fork', 'importFromJsonl']) {
-    const original = rp[kind];
+    const orig = rp[kind];
     rp[kind] = async function (...args) {
-      const previous = this.session;
-      const scope = { kind, input: args[0], managers: new Set(), reserved: new Map(), collect: false };
-      return operations.run(scope, async () => {
-        try { return await original.apply(this, args); }
-        catch (error) {
-          if (error instanceof SessionOccupiedError && this.session === previous && !states.get(previous.sessionManager)?.disposed) {
-            previous.extensionRunner.createContext().ui.notify(error.message, 'warning');
+      const prev = this.session, scope = { kind, input: args[0], managers: new Set(), reserved: new Map(), collect: false };
+      return ops.run(scope, async () => {
+        try { return await orig.apply(this, args); }
+        catch (e) {
+          if (e instanceof SessionOccupiedError && this.session === prev && !states.get(prev.sessionManager)?.disposed) {
+            prev.extensionRunner.createContext().ui.notify(e.message, 'warning');
             return { cancelled: true };
           }
-          throw error;
-        } finally {
-          scope.borrow = undefined;
-          for (const resource of scope.reserved.values()) drop(resource);
-          scope.reserved.clear();
-          for (const sm of scope.managers) if (sm !== this.session.sessionManager) release(sm);
-        }
+          throw e;
+        } finally { cleanupScope(scope, this.session.sessionManager, true); }
       });
     };
   }
