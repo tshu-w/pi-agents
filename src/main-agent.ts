@@ -1,5 +1,5 @@
-import { getMarkdownTheme, type ExtensionAPI, type ExtensionContext, type SessionEntry } from "@earendil-works/pi-coding-agent";
-import { Container, Markdown, Text } from "@earendil-works/pi-tui";
+import { AssistantMessageComponent, getMarkdownTheme, type ExtensionAPI, type ExtensionContext, type SessionEntry } from "@earendil-works/pi-coding-agent";
+import { Container, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
@@ -34,8 +34,15 @@ function registerMessageUser(pi: ExtensionAPI): void {
 		renderResult: (result, { isPartial }, _theme, context) => {
 			const text = (result.details as { toUser?: { text?: unknown } } | undefined)?.toUser?.text;
 			if (isPartial || typeof text !== "string") return context.isError ? new Text(result.content.map((part) => part.type === "text" ? part.text : "").join(""), context.outputPad ?? 1, 0) : new Container();
-			// As an answer's text: the blank line before it is the tool's own.
-			return new Markdown(text.trim(), context.outputPad ?? 1, 0, getMarkdownTheme());
+			const component = new AssistantMessageComponent(undefined, true, getMarkdownTheme(), undefined, context.outputPad);
+			component.updateContent({ role: "assistant", content: [{ type: "text", text }], stopReason: "stop", timestamp: Date.now() } as never);
+			// As an answer, with its marks for moving between prompts, but the blank line before it is the tool's own.
+			const render = component.render.bind(component);
+			component.render = (width) => {
+				const [blank = "", first, ...rest] = render(width);
+				return first === undefined ? [] : [blank + first, ...rest];
+			};
+			return component;
 		},
 		async execute(_toolCallId, { text }) {
 			if (!text.trim()) throw new Error("`text` must contain at least one non-whitespace character.");

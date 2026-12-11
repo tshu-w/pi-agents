@@ -109,6 +109,10 @@ test("message_user's reply sits in the terminal as an answer does, a blank line 
 		return strip(component.render(60));
 	};
 	assert.deepEqual(told("It is done."), answer("It is done."));
+	// It keeps the mark that starts a prompt, for moving between them.
+	const marked = new pi.ToolExecutionComponent("message_user", "m1", { text: "It is done." }, {}, definition, { requestRender() {} }, session.cwd);
+	marked.updateResult({ content: [], details: { toUser: { text: "It is done." } }, isError: false });
+	assert.ok(marked.render(60).some((line) => line.includes("\x1b]133;A\x07")));
 	assert.deepEqual([...told("First."), ...told("Second.")], [...answer("First."), ...answer("Second.")]);
 	await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
 	session.dispose();
