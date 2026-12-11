@@ -52,6 +52,8 @@ const DEFAULT_LIMITS: Limits = { maxConcurrent: 3, maxOutstanding: 8 };
 
 interface Settings extends Limits {
 	extensions: string[];
+	/** Whether a main Agent speaks to the user through `message_user` alone. */
+	messageUser: boolean;
 }
 
 export function readSettings(agentDir: string): Settings {
@@ -61,8 +63,8 @@ export function readSettings(agentDir: string): Settings {
 		const value = document["pi-agents"];
 		if (value && typeof value === "object") section = value as Record<string, unknown>;
 	} catch {}
-	const settings: Settings = { ...DEFAULT_LIMITS, extensions: [] };
-	const { maxConcurrent = DEFAULT_LIMITS.maxConcurrent, maxOutstanding = DEFAULT_LIMITS.maxOutstanding, extensions = [] } = section;
+	const settings: Settings = { ...DEFAULT_LIMITS, extensions: [], messageUser: false };
+	const { maxConcurrent = DEFAULT_LIMITS.maxConcurrent, maxOutstanding = DEFAULT_LIMITS.maxOutstanding, extensions = [], messageUser = false } = section;
 	const positive = (value: unknown): value is number => typeof value === "number" && Number.isInteger(value) && value >= 1;
 	if (positive(maxConcurrent) && positive(maxOutstanding) && maxConcurrent <= maxOutstanding) {
 		settings.maxConcurrent = maxConcurrent;
@@ -75,6 +77,8 @@ export function readSettings(agentDir: string): Settings {
 	} else {
 		console.warn("[pi-agents] invalid extensions; expected an array of paths");
 	}
+	if (typeof messageUser === "boolean") settings.messageUser = messageUser;
+	else console.warn("[pi-agents] invalid messageUser; expected true or false");
 	return settings;
 }
 
@@ -135,7 +139,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	};
 
 	pi.registerFlag(PROGRAM_ONLY_FLAG, { type: "boolean", description: "Present tools as with codemode.mode \"only\": scripts reach them through program" });
-	registerMainAgent(pi);
+	registerMainAgent(pi, settings.messageUser);
 
 	let warnedBothScriptTools = false;
 	pi.on("session_start", (_event, current) => {

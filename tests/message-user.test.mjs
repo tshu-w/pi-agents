@@ -1,0 +1,46 @@
+import "./isolated.mjs";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { test } from "node:test";
+
+const agentDir = mkdtempSync(join(tmpdir(), "pi-agents-home-"));
+process.env.PI_CODING_AGENT_DIR = agentDir;
+process.on("exit", () => rmSync(agentDir, { recursive: true, force: true }));
+const { pi, ai, EXTENSION, createSession } = await import("./pi.mjs");
+const { statePaths } = await import("../src/roots/paths.mjs");
+
+/** A Session with `messageUser` as given, the main Agent's when `main`, whose model calls message_user once. */
+async function start({ messageUser, main, excludeTools }) {
+	writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ "pi-agents": { messageUser } }));
+	const cwd = mkdtempSync(join(agentDir, "cwd-"));
+	const sessionManager = pi.SessionManager.create(cwd, join(cwd, "sessions"));
+	const mains = statePaths().mainSession;
+	mkdirSync(dirname(mains), { recursive: true });
+	writeFileSync(mains, JSON.stringify(main ? { main: sessionManager.getSessionFile() } : {}));
+	const route = (context) => context.messages.at(-1).role === "toolResult"
+		? ai.fauxAssistantMessage("Record of the work")
+		: ai.fauxAssistantMessage(ai.fauxToolCall("message_user", { text: "It is done." }));
+	const session = await createSession({ cwd, route, extensions: [EXTENSION], sessionManager, ...(excludeTools && { excludeTools }) });
+	await session.bindExtensions({ mode: "print" });
+	return session;
+}
+
+test("with messageUser, the main Agent alone has message_user, whose result carries what it said as toUser", async () => {
+	const close = async (session) => { await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" }); session.dispose(); };
+	const session = await start({ messageUser: true, main: true });
+	assert.ok(session.getActiveToolNames().includes("message_user"));
+	await session.prompt("hello");
+	const result = session.messages.find((message) => message.role === "toolResult" && message.toolName === "message_user");
+	assert.deepEqual([result.isError, result.details, result.content[0].text], [false, { toUser: { text: "It is done." } }, "Message sent."]);
+	const definition = session.getToolDefinition("message_user");
+	assert.equal(definition.description, "Send the user a message, only when the user needs to hear from you. The rest of your output is a record of your work, not a message to the user.");
+	assert.equal(definition.parameters.properties.text.description, "What to say to the user");
+	await close(session);
+	for (const options of [{ messageUser: true, main: false }, { messageUser: false, main: true }, { messageUser: true, main: true, excludeTools: ["message_user"] }]) {
+		const other = await start(options);
+		assert.ok(!other.getActiveToolNames().includes("message_user"), JSON.stringify(options));
+		await close(other);
+	}
+});

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { watch } from 'node:fs';
+import { readFileSync, watch } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
@@ -62,7 +62,11 @@ function elapsed(ms) {
 
 const FAILED = ['error', 'aborted', 'length'];
 
-export function conversation({ tui: T, pi, themes }, messages, { outputPad, working }) {
+/**
+ * With `toUser`, a main Agent's that speaks to the user through `message_user` alone (pi-agents' `messageUser`), a finished
+ * turn keeps what it said with it, after the rule; one that said nothing folds into the rule whole.
+ */
+export function conversation({ tui: T, pi, themes }, messages, { outputPad, working, toUser = false }) {
   const { theme } = themes;
   const markdown = themes.getMarkdownTheme();
   const view = new T.Container();
@@ -78,7 +82,7 @@ export function conversation({ tui: T, pi, themes }, messages, { outputPad, work
   };
   const folded = new Set(), starts = new Map(), first = {};
   let last = first, texts = [], ended = true;
-  const finish = () => { for (const index of texts.slice(0, -1)) folded.add(index); texts = []; };
+  const finish = () => { for (const index of toUser ? texts : texts.slice(0, -1)) folded.add(index); texts = []; };
   for (const [index, message] of messages.entries()) {
     if (isUser(message) || (ended && message.role === 'custom')) {
       finish();
@@ -125,9 +129,16 @@ export function conversation({ tui: T, pi, themes }, messages, { outputPad, work
     notes = custom = false;
     tools = [];
   };
+  // What a turn said through message_user, after its rule, which covers the whole turn.
+  let told = [];
+  const endTurn = () => {
+    fold();
+    for (const component of told) view.addChild(component);
+    told = [];
+  };
   for (const [index, message] of messages.entries()) {
     if (starts.has(index)) {
-      fold();
+      endTurn();
       turn = starts.get(index);
       timed = false;
     }
@@ -138,7 +149,7 @@ export function conversation({ tui: T, pi, themes }, messages, { outputPad, work
       const content = message.content.filter(part => part.type === 'text' && part.text.trim());
       const failed = FAILED.includes(message.stopReason);
       const retried = failed && recovered(index);
-      const calls = message.content.flatMap(part => part.type === 'toolCall' ? [part.name] : []);
+      const calls = message.content.flatMap(part => part.type === 'toolCall' && !(toUser && part.name === 'message_user') ? [part.name] : []);
       if (folded.has(index)) notes = true;
       else if (content.length || (failed && !retried)) {
         fold();
@@ -148,15 +159,17 @@ export function conversation({ tui: T, pi, themes }, messages, { outputPad, work
       if (retried) retries++;
       steps += calls.length;
       tools.push(...calls);
+    } else if (toUser && message.role === 'toolResult' && message.toolName === 'message_user' && !message.isError && typeof message.details?.toUser?.text === 'string') {
+      told.push(new pi.AssistantMessageComponent({ role: 'assistant', content: [{ type: 'text', text: message.details.toUser.text }], stopReason: 'stop', timestamp: message.timestamp }, true, markdown, undefined, outputPad));
     } else if (message.role === 'branchSummary') {
-      fold();
+      endTurn();
       rule('Branch summary');
     } else if (message.role === 'custom') {
       steps++;
       custom = true;
     }
   }
-  fold();
+  endTurn();
   if (!view.children.length) view.addChild(new T.Text(theme.fg('dim', 'No messages yet.'), 1, 1));
   return view;
 }
@@ -198,6 +211,11 @@ export async function workbench({ pi: executable, paths, sessionDir }) {
   const { theme } = themes;
   const agentDir = pi.getAgentDir();
   const settings = pi.SettingsManager.create(process.cwd(), agentDir);
+  // Whether main Agents speak to the user through `message_user` alone (pi-agents' `messageUser`).
+  const messageUser = (() => {
+    try { return JSON.parse(readFileSync(join(agentDir, 'settings.json'), 'utf8').replace(/^\uFEFF/, ''))['pi-agents']?.messageUser === true; }
+    catch { return false; }
+  })();
   themes.initTheme(settings.getTheme());
   T.setCapabilityOverrides(settings.getTerminalCapabilityOverrides());
   const keybindings = keys.KeybindingsManager.create(agentDir);
@@ -527,7 +545,7 @@ export async function workbench({ pi: executable, paths, sessionDir }) {
     selectedKey = session.id;
     const working = () => ['working', 'blocked'].includes(sessions.find(other => other.id === session.id)?.status ?? session.status);
     let busy = working();
-    const show = () => conversation(modules, messages, { outputPad: settings.getOutputPad(), working: busy });
+    const show = () => conversation(modules, messages, { outputPad: settings.getOutputPad(), working: busy, toUser: messageUser && session.main === true });
     let body = show();
     let viewport;
     const border = themes.getEditorTheme().borderColor;

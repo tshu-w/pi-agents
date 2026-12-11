@@ -52,3 +52,22 @@ test("a turn that ended folds while a background Program keeps the Session worki
 	assert.match(shown, /Question\s+─── Worked for 5s, 1 step: program ───\s+It runs in the background\s*$/);
 	assert.doesNotMatch(shown, /Starting a Program/);
 });
+
+test("with toUser, a main Agent's turn keeps only what it said through message_user, and one that said nothing folds whole", () => {
+	const told = (value, timestamp) => ({ role: "toolResult", toolCallId: "message_user", toolName: "message_user", content: [text("Message sent.")], details: { toUser: { text: value } }, isError: false, timestamp });
+	const messages = [
+		user("First question", 0),
+		reply([text("Working on it"), call("bash")], 1000),
+		reply([text("Telling the user"), call("message_user")], 2000),
+		told("It is done.", 3000),
+		reply([text("Record of the work")], 5000, "stop"),
+		user("Second question", 6000),
+		reply([text("Quiet work"), call("read")], 7000),
+		reply([text("Nothing to say")], 9000, "stop"),
+	];
+	const shown = show(messages, { working: false, toUser: true });
+	assert.match(shown, /First question\s+─── Worked for 5s, 1 step: bash ───\s+It is done\.\s+Second question\s+─── Worked for 3s, 1 step: read ───\s*$/);
+	assert.doesNotMatch(shown, /Working on it|Telling the user|Record of the work|Quiet work|Nothing to say|Message sent|message_user/);
+	// Without it, as before: the turn's last answer.
+	assert.match(show(messages, { working: false }), /Second question\s+─── Worked for 3s, 1 step: read ───\s+Nothing to say/);
+});

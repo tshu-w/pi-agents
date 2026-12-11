@@ -1,4 +1,6 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { AssistantMessageComponent, getMarkdownTheme, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { Container, Text } from "@earendil-works/pi-tui";
+import { Type } from "typebox";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { treeMetadata } from "./agents/registry.ts";
@@ -15,8 +17,37 @@ const instructions = readFileSync(new URL("./main-agent.md", import.meta.url), "
  */
 const samePath = (a: CanonicalPath, b: CanonicalPath) => a === b;
 
-export function registerMainAgent(pi: ExtensionAPI): void {
+/** The tool a main Agent speaks to the user with, as pi-domo's agents plugin's: its result's `details.toUser` is what it said. */
+export const MESSAGE_USER_TOOL_NAME = "message_user";
+
+function registerMessageUser(pi: ExtensionAPI): void {
+	pi.registerTool({
+		name: MESSAGE_USER_TOOL_NAME,
+		label: "Message user",
+		description: "Send the user a message, only when the user needs to hear from you. The rest of your output is a record of your work, not a message to the user.",
+		parameters: Type.Object({ text: Type.String({ description: "What to say to the user" }) }),
+		// Only a main Agent's Session has it.
+		defaultActive: false,
+		// What it says shows as an answer does, without a tool's frame or call.
+		renderShell: "self",
+		renderCall: () => new Container(),
+		renderResult: (result, { isPartial }, _theme, context) => {
+			const text = (result.details as { toUser?: { text?: unknown } } | undefined)?.toUser?.text;
+			if (isPartial || typeof text !== "string") return context.isError ? new Text(result.content.map((part) => part.type === "text" ? part.text : "").join(""), context.outputPad ?? 1, 0) : new Container();
+			const component = new AssistantMessageComponent(undefined, true, getMarkdownTheme(), undefined, context.outputPad);
+			component.updateContent({ role: "assistant", content: [{ type: "text", text }], stopReason: "stop", timestamp: Date.now() } as never);
+			return component;
+		},
+		async execute(_toolCallId, { text }) {
+			if (!text.trim()) throw new Error("`text` must contain at least one non-whitespace character.");
+			return { content: [{ type: "text", text: "Message sent." }], details: { toUser: { text } } };
+		},
+	});
+}
+
+export function registerMainAgent(pi: ExtensionAPI, messageUser = false): void {
 	pi.registerFlag(MAIN_FLAG, { type: "string", description: "Start the main Agent of this entry (used by pd main)" });
+	if (messageUser) registerMessageUser(pi);
 	let main = false;
 	pi.on("session_start", (event, ctx) => {
 		main = false;
@@ -44,6 +75,11 @@ export function registerMainAgent(pi: ExtensionAPI): void {
 		if (file !== undefined && entries.length > 0) {
 			const canonicalFile = canonicalPath(file);
 			main = entries.some((entry) => samePath(canonicalPath(entry), canonicalFile));
+		}
+		// A main Agent's Session has `message_user`, unless `--exclude-tools` takes it out, which leaves it unregistered.
+		if (messageUser && pi.getAllTools().some((tool) => tool.name === MESSAGE_USER_TOOL_NAME)) {
+			const active = pi.getActiveTools().filter((name) => name !== MESSAGE_USER_TOOL_NAME);
+			pi.setActiveTools(main ? [...active, MESSAGE_USER_TOOL_NAME] : active);
 		}
 	});
 	pi.on("before_agent_start", (event) => {
