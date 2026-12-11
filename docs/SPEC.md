@@ -393,7 +393,7 @@ Settings live under `"pi-agents"` in the global `settings.json`:
 
 - `maxConcurrent`, `maxOutstanding`: limits from §4. Both are positive integers with `maxConcurrent <= maxOutstanding`.
 - `extensions`: extension paths loaded by owned Agents, relative to Pi's agent directory. An owned Agent can use only tools its owner can use.
-- `messageUser` (default `false`): when on, a main Agent speaks to the user only through `message_user`. Those messages show as its reply in Pi, the workbench, and Codex. Its other output is a work record, which the workbench preview and Codex fold away and the plain Pi terminal shows in full.
+- `messageUser` (default `false`): when on, a main Agent speaks to the user only through `message_user`. Those messages show as its reply. Its other output is a work record, which the workbench preview folds away and the Pi terminal shows in full.
 
 Invalid settings produce a startup warning, and the defaults are used.
 
