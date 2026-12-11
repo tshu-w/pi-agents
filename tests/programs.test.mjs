@@ -803,6 +803,80 @@ test("owned Agents reach their owner's MCP tools as the owner does, over the own
 	session.dispose();
 });
 
+test("owned Agents drop MCP tools moved off direct while keeping self-activated deferred tools", async () => {
+	writeFileSync(join(agentDir, "settings.json"), JSON.stringify({}));
+	const server = fileURLToPath(new URL("./fixtures/mcp-server.mjs", import.meta.url));
+	const cwd = mkdtempSync(join(agentDir, "cwd-"));
+	const declaredOf = (messages) => {
+		const tools = new Set();
+		for (const message of messages) {
+			if (message.role !== "system") continue;
+			for (const tool of message.toolsRemoved ?? []) tools.delete(tool.name);
+			for (const tool of message.toolsAdded ?? []) tools.add(tool.name);
+		}
+		return tools;
+	};
+	let ownerPi;
+	const declared = {};
+	const route = (context) => {
+		const messages = context.messages;
+		const first = textOf(messages.find((message) => message.role === "user").content);
+		const lastUserIndex = messages.findLastIndex((message) => message.role === "user");
+		const lastUser = textOf(messages[lastUserIndex].content);
+		const step = messages.slice(lastUserIndex + 1).filter((message) => message.role === "toolResult").length;
+		if (!first.startsWith("<agent-message ")) {
+			if (lastUser !== "first" && lastUser !== "second") return ai.fauxAssistantMessage("noted");
+			if (step === 0) {
+				const args = lastUser === "first"
+					? { action: "spawn", name: "worker", message: "turn1" }
+					: { action: "send", target: "worker", message: "turn2" };
+				return ai.fauxAssistantMessage(ai.fauxToolCall("agent", args));
+			}
+			if (step === 1) return ai.fauxAssistantMessage(ai.fauxToolCall("agent", { action: "wait", target: "worker", timeout: 10 }));
+			return ai.fauxAssistantMessage(textOf(messages.at(-1).content));
+		}
+		const body = bodyOf(lastUser);
+		if (step === 0) {
+			declared[body] = declaredOf(messages);
+			return body === "turn1"
+				? ai.fauxAssistantMessage(ai.fauxToolCall("tool_search", { query: "whisper" }))
+				: ai.fauxAssistantMessage(ai.fauxToolCall("program", { action: "run", code: "return (await tools.mcp__alpha__loud({ text: 'still' })).content[0].text" }));
+		}
+		return ai.fauxAssistantMessage(textOf(messages.at(-1).content));
+	};
+	const session = await createSession({
+		cwd, route, sessionManager: pi.SessionManager.create(cwd, join(cwd, "sessions")), tools: ["+agent", "+program"],
+		extensionFactories: [
+			...["codemode", "tool_search", "mcp"].map((name) => ({ name, builtin: true, factory: pi[`create${{ codemode: "Codemode", tool_search: "ToolSearch", mcp: "Mcp" }[name]}Extension`]() })),
+			(ext) => {
+				ownerPi = ext;
+				ext.registerMcpServer("alpha", { command: process.execPath, args: [server, "0", "shout", "loud"], toolExposure: { loud: "direct" } });
+				ext.registerMcpServer("beta", { command: process.execPath, args: [server, "0", "whisper"], exposure: "deferred" });
+			},
+		],
+		extensions: ["builtin:codemode", "builtin:tool_search", "builtin:mcp", EXTENSION],
+	});
+	await session.bindExtensions({ mode: "print" });
+	try {
+		await until(() => ["mcp__alpha__loud", "mcp__beta__whisper"].every((name) => session.getAllTools().some((tool) => tool.name === name)), "servers connected");
+		await session.prompt("first");
+		assert.equal(declared.turn1.has("mcp__alpha__loud"), true);
+		assert.equal(declared.turn1.has("mcp__beta__whisper"), false);
+
+		ownerPi.registerMcpServer("alpha", { command: process.execPath, args: [server, "0", "shout", "loud"], toolExposure: { loud: "deferred" } });
+		await until(() => session.getAllTools().find((tool) => tool.name === "mcp__alpha__loud")?.exposure === "deferred", "loud deferred");
+		session.setActiveToolsByName(session.getActiveToolNames().filter((name) => name !== "mcp__alpha__loud"));
+
+		await session.prompt("second");
+		assert.equal(declared.turn2.has("mcp__alpha__loud"), false);
+		assert.equal(declared.turn2.has("mcp__beta__whisper"), true);
+		assert.match(textOf(notificationsOf(session).at(-1).content), /STILL/);
+	} finally {
+		await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+		session.dispose();
+	}
+});
+
 test("a foreground run with an already-aborted signal aborts without running the script", async () => {
 	const root = await startRoot();
 	const tool = root.session.getToolDefinition("program");
