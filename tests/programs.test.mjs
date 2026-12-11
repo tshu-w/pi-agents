@@ -803,6 +803,113 @@ test("owned Agents reach their owner's MCP tools as the owner does, over the own
 	session.dispose();
 });
 
+for (const mode of ["on", "only"]) {
+	test(`nested owned Agents refresh MCP declarations, calls and guidelines (${mode})`, { skip: pi.VERSION.startsWith("1.") && Number(pi.VERSION.split(".")[1]) < 9 }, async () => {
+		const servers = fileURLToPath(new URL("./fixtures/mcp-servers.mjs", import.meta.url));
+		writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ codemode: { mode }, "pi-agents": { extensions: [servers] } }));
+		const cwd = mkdtempSync(join(agentDir, "cwd-"));
+		const name = "mcp__alpha__loud";
+		const observations = new Map();
+		let ownerMcp;
+		// A request carries patches, not a fresh full prompt: replay replacements and removals.
+		const snapshot = (messages) => {
+			const sections = {}, declared = new Set();
+			for (const message of messages.filter((message) => message.role === "system")) {
+				for (const [key, value] of Object.entries(message.sections ?? {})) {
+					if (value === null) delete sections[key];
+					else sections[key] = value;
+				}
+				for (const tool of message.toolsRemoved ?? []) declared.delete(tool.name);
+				for (const tool of message.toolsAdded ?? []) declared.add(tool.name);
+			}
+			return { sections, declared };
+		};
+		const run = (code) => ai.fauxAssistantMessage(ai.fauxToolCall("program", { action: "run", code }));
+		const callChild = (target, phase) => run(`
+			await tools.agent(${JSON.stringify(phase === "initial"
+				? { action: "spawn", name: target, message: `${target}:${phase}` }
+				: { action: "send", target, message: `${target}:${phase}` })});
+			return await tools.agent({ action: "wait", target: ${JSON.stringify(target)}, timeout: 10 });
+		`);
+		const code = `
+			const name = ${JSON.stringify(name)};
+			let value;
+			try { value = (await tools[name]({ text: "ok" })).content[0].text; }
+			catch { value = "DENIED"; }
+			return { value, callable: name in tools,
+				all: ALL_TOOLS.find((tool) => tool.name === name)?.description ?? "",
+				describe: JSON.stringify(await describeTool(name)) ?? "" };
+		`;
+		const phases = ["initial", "indirect", "updated", "hidden"];
+		const route = (context) => {
+			const messages = context.messages;
+			const last = messages.at(-1);
+			const first = textOf(messages.find((message) => message.role === "user")?.content ?? "");
+			const input = textOf(messages.findLast((message) => message.role === "user")?.content ?? "");
+			const body = first.startsWith("<agent-message ") ? bodyOf(input) : input;
+			const [target, phase] = body.includes(":") ? body.split(":") : ["root", body];
+			if (!phases.includes(phase)) return ai.fauxAssistantMessage("done");
+			if (target === "inner") {
+				if (last.role === "user") {
+					observations.set(phase, snapshot(messages));
+					return run(code);
+				}
+				if (last.role === "toolResult") observations.get(phase).output = textOf(last.content);
+			} else if (last.role === "user") {
+				return callChild(target === "root" ? "outer" : "inner", phase);
+			}
+			return ai.fauxAssistantMessage("done");
+		};
+		const session = await createSession({
+			cwd, route, sessionManager: pi.SessionManager.create(cwd, join(cwd, "sessions")), tools: ["+agent", "+program"],
+			extensionFactories: [
+				{ name: "codemode", builtin: true, factory: pi.createCodemodeExtension() },
+				{ name: "tool_search", builtin: true, factory: pi.createToolSearchExtension() },
+				{ name: "mcp", builtin: true, factory: (api) => { ownerMcp = api; return pi.createMcpExtension()(api); } },
+			],
+			extensions: ["builtin:codemode", "builtin:tool_search", "builtin:mcp", EXTENSION, servers],
+		});
+		try {
+			await session.bindExtensions({ mode: "print" });
+			await until(() => session.getAllTools().some((tool) => tool.name === name), "alpha connected");
+			const definition = session.extensionRunner.getToolDefinition(name);
+			assert.equal(definition.exposure, "direct");
+			// Keep the fixture's actual stdio execute function. Simulate the owner's exposure/metadata refresh.
+			const change = (exposure, guideline) => {
+				ownerMcp.registerTool({ ...definition, exposure, promptGuidelines: guideline ? [guideline] : [] });
+				const active = ownerMcp.getActiveTools().filter((tool) => tool !== name);
+				ownerMcp.setActiveTools(exposure === "direct" ? [...active, name] : active);
+			};
+			for (const [phase, exposure, guideline] of [
+				["initial", "direct", "LOUD_RULE_V1"],
+				["indirect", "deferred", "LOUD_RULE_V1"],
+				["updated", "direct", "LOUD_RULE_V2"],
+				["hidden", "hidden", ""],
+			]) {
+				change(exposure, guideline);
+				await session.prompt(phase);
+				const seen = await until(() => observations.get(phase)?.output && observations.get(phase), `inner ${phase}`);
+				assert.match(seen.output, /^Script completed/);
+				const result = JSON.parse(seen.output.split("Output:\n").at(-1));
+				assert.equal(seen.declared.has("program"), true);
+				assert.equal(seen.declared.has(name), mode === "on" && exposure === "direct", `${phase}: direct declaration`);
+				assert.equal(result.callable, exposure !== "hidden", `${phase}: callable`);
+				assert.equal(result.value, exposure === "hidden" ? "DENIED" : "OK", `${phase}: actual call`);
+				const section = seen.sections.program ?? "", rules = seen.sections.rules ?? "";
+				for (const token of ["LOUD_RULE_V1", "LOUD_RULE_V2"]) {
+					assert.equal(section.includes(token), mode === "only" && exposure === "direct" && token === guideline, `${phase}: section ${token}`);
+					assert.equal(rules.includes(token), mode === "on" && exposure === "direct" && token === guideline, `${phase}: rules ${token}`);
+					assert.equal(result.all.includes(token), token === guideline, `${phase}: ALL_TOOLS ${token}`);
+					assert.equal(result.describe.includes(token), token === guideline, `${phase}: describeTool ${token}`);
+				}
+			}
+		} finally {
+			await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+			session.dispose();
+		}
+	});
+}
+
 test("a foreground run with an already-aborted signal aborts without running the script", async () => {
 	const root = await startRoot();
 	const tool = root.session.getToolDefinition("program");
