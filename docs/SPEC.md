@@ -353,7 +353,7 @@ A message from another Agent shows its sender after the label:
 <body>
 ```
 
-With `messageUser` (§8), a message, notification, or result that wakes the main Agent, after its last turn ended with an answer, ends with when the user last wrote and how many messages it has sent them since, if any: `[User last wrote at YYYY-MM-DD HH:MM. You have sent the user N messages since then.]`, in local time. Input from the user, and input that arrives during a turn, has none.
+With `messageUser` (§8), a message, notification, or result that wakes the main Agent, after its last turn ended with an answer, ends with when the user last wrote and how many messages it has sent them since, if any: `[User last wrote at YYYY-MM-DD HH:MM. You have sent the user N messages since then.]`, in local time. Input from the user, and input that arrives during a turn, has none. The message lists the note in `details.notes`, for clients to leave out.
 
 The user's input from the task viewer shows as a user message. Notifications show each result with the first lines of its body; a Program's body starts at its output:
 

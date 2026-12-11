@@ -83,7 +83,10 @@ test("an input no user wrote that wakes a main Agent with message_user says when
 		await session.prompt("hello");
 		const signal = new AbortController().signal;
 		await session.getToolDefinition("agent").execute("spawn", { action: "spawn", name: "worker", message: "work" }, signal, undefined, session.extensionRunner.createToolContext("spawn", signal));
-		const text = textOf((await notification(session, /^<agent-result name="worker"/)).content);
+		const notified = await notification(session, /^<agent-result name="worker"/);
+		const text = textOf(notified.content);
+		// The note is listed as such, for clients to leave out.
+		assert.deepEqual(notified.details.notes, messageUser ? [text.slice(text.lastIndexOf("\n\n") + 2)] : undefined);
 		// An owned Agent does not have it.
 		assert.ok(childContexts.length && childContexts.every((context) => !context.includes('"name":"message_user"')));
 		if (messageUser) assert.match(text, /<\/agent-result>\n\n\[User last wrote at \d{4}-\d\d-\d\d \d\d:\d\d\. You have sent the user 1 message since then\.\]$/);

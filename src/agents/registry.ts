@@ -304,12 +304,13 @@ export function messageBody(text: string, sender: Sender): string | undefined {
 	return header && text.length >= header.length + close.length && text.endsWith(close) ? text.slice(header.length, -close.length) : undefined;
 }
 
-export function customMessage(text: string, delivery: Delivery, { messageId, user, sender, notice }: { messageId?: string; user?: boolean; sender?: Sender; notice?: Notice } = {}) {
+/** `notes`: what the text ends with for the model alone, each after a blank line, which clients leave out. */
+export function customMessage(text: string, delivery: Delivery, { messageId, user, sender, notice, notes }: { messageId?: string; user?: boolean; sender?: Sender; notice?: Notice; notes?: string[] } = {}) {
 	return {
 		customType: MESSAGE_TYPE,
 		content: notice?.images?.length ? [{ type: "text" as const, text }, ...notice.images] : text,
 		display: true,
-		details: { delivery, ...(messageId ? { messageId } : {}), ...(user ? { user } : {}), ...(sender ? { sender } : {}), ...(notice ? { results: notice.results } : {}) },
+		details: { delivery, ...(messageId ? { messageId } : {}), ...(user ? { user } : {}), ...(sender ? { sender } : {}), ...(notice ? { results: notice.results } : {}), ...(notes?.length ? { notes } : {}) },
 	};
 }
 
