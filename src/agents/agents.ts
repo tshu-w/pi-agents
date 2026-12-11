@@ -14,6 +14,7 @@ import {
 	type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { validateToolArguments } from "@earendil-works/pi-ai";
+import { MESSAGE_USER_TOOL_NAME } from "../main-agent.ts";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
@@ -1015,7 +1016,8 @@ export class Agents {
 		if (!agent.prepared && !existsSync(sessionFile)) throw new Error(`Session file is missing: ${sessionFile}`);
 		const sessionManager = agent.prepared?.sessionManager ?? SessionManager.open(sessionFile, path.dirname(sessionFile), cwd);
 		const active = [
-			...this.pi.getActiveTools().filter((name) => name !== SUBMIT_RESULT_TOOL_NAME),
+			// Only a main Agent speaks to the user.
+			...this.pi.getActiveTools().filter((name) => name !== SUBMIT_RESULT_TOOL_NAME && name !== MESSAGE_USER_TOOL_NAME),
 			...(this.program ? [SUBMIT_RESULT_TOOL_NAME] : []),
 		];
 		const { session, modelFallbackMessage } = await createAgentSession({

@@ -545,7 +545,7 @@ export async function workbench({ pi: executable, paths, sessionDir }) {
     selectedKey = session.id;
     const working = () => ['working', 'blocked'].includes(sessions.find(other => other.id === session.id)?.status ?? session.status);
     let busy = working();
-    const show = () => conversation(modules, messages, { outputPad: settings.getOutputPad(), working: busy, toUser: messageUser && session.main === true });
+    const show = () => conversation(modules, messages, { outputPad: settings.getOutputPad(), working: busy, toUser: messageUser && !!session.main });
     let body = show();
     let viewport;
     const border = themes.getEditorTheme().borderColor;

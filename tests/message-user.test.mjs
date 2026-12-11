@@ -12,6 +12,9 @@ const { pi, ai, EXTENSION, createSession, notification, textOf } = await import(
 const { turnNote } = await import("../src/main-agent.ts");
 const { statePaths } = await import("../src/roots/paths.mjs");
 
+/** What owned Agents' models were asked. */
+const childContexts = [];
+
 /** A Session with `messageUser` as given, the main Agent's when `main`, whose model calls message_user once. */
 async function start({ messageUser, main, excludeTools }) {
 	writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ "pi-agents": { messageUser } }));
@@ -21,7 +24,7 @@ async function start({ messageUser, main, excludeTools }) {
 	mkdirSync(dirname(mains), { recursive: true });
 	writeFileSync(mains, JSON.stringify(main ? { main: sessionManager.getSessionFile() } : {}));
 	// An owned Agent, whose input is a message from its owner, answers; the main Agent tells the user once.
-	const route = (context) => /^<agent-message /.test(textOf(context.messages.find((message) => message.role === "user")?.content ?? "")) ? ai.fauxAssistantMessage("Child done")
+	const route = (context) => /^<agent-message /.test(textOf(context.messages.find((message) => message.role === "user")?.content ?? "")) ? (childContexts.push(JSON.stringify(context)), ai.fauxAssistantMessage("Child done"))
 		: context.messages.at(-1).role === "toolResult" || context.messages.at(-1).role === "custom" ? ai.fauxAssistantMessage("Record of the work")
 		: ai.fauxAssistantMessage(ai.fauxToolCall("message_user", { text: "It is done." }));
 	const session = await createSession({ cwd, route, extensions: [EXTENSION], sessionManager, ...(excludeTools && { excludeTools }) });
@@ -81,6 +84,8 @@ test("an input no user wrote that wakes a main Agent with message_user says when
 		const signal = new AbortController().signal;
 		await session.getToolDefinition("agent").execute("spawn", { action: "spawn", name: "worker", message: "work" }, signal, undefined, session.extensionRunner.createToolContext("spawn", signal));
 		const text = textOf((await notification(session, /^<agent-result name="worker"/)).content);
+		// An owned Agent does not have it.
+		assert.ok(childContexts.length && childContexts.every((context) => !context.includes('"name":"message_user"')));
 		if (messageUser) assert.match(text, /<\/agent-result>\n\n\[User last wrote at \d{4}-\d\d-\d\d \d\d:\d\d\. You have sent the user 1 message since then\.\]$/);
 		else assert.match(text, /<\/agent-result>$/);
 		await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
