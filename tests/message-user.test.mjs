@@ -23,7 +23,8 @@ async function start({ messageUser, main, excludeTools }) {
 		? ai.fauxAssistantMessage("Record of the work")
 		: ai.fauxAssistantMessage(ai.fauxToolCall("message_user", { text: "It is done." }));
 	const session = await createSession({ cwd, route, extensions: [EXTENSION], sessionManager, ...(excludeTools && { excludeTools }) });
-	await session.bindExtensions({ mode: "print" });
+	// Older Pi starts extensions again on a reload only with a binding such as onError.
+	await session.bindExtensions({ mode: "print", onError: () => {} });
 	return session;
 }
 
@@ -43,4 +44,18 @@ test("with messageUser, the main Agent alone has message_user, whose result carr
 		assert.ok(!other.getActiveToolNames().includes("message_user"), JSON.stringify(options));
 		await close(other);
 	}
+});
+
+test("a main Agent keeps message_user after a reload turns it on and a move in the tree restores tools recorded before", async () => {
+	const session = await start({ messageUser: false, main: true });
+	await session.prompt("hello");
+	writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ "pi-agents": { messageUser: true } }));
+	await session.reload();
+	await session.prompt("again");
+	assert.ok(session.getActiveToolNames().includes("message_user"));
+	const before = session.sessionManager.getEntries().find((entry) => entry.type === "message" && entry.message.role === "assistant");
+	await session.navigateTree(before.id, { summarize: false });
+	assert.ok(session.getActiveToolNames().includes("message_user"));
+	await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+	session.dispose();
 });

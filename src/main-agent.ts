@@ -49,6 +49,12 @@ export function registerMainAgent(pi: ExtensionAPI, messageUser = false): void {
 	pi.registerFlag(MAIN_FLAG, { type: "string", description: "Start the main Agent of this entry (used by pd main)" });
 	if (messageUser) registerMessageUser(pi);
 	let main = false;
+	// A main Agent's Session has `message_user`, unless `--exclude-tools` takes it out, which leaves it unregistered.
+	const activateMessageUser = () => {
+		if (!messageUser || !pi.getAllTools().some((tool) => tool.name === MESSAGE_USER_TOOL_NAME)) return;
+		const active = pi.getActiveTools().filter((name) => name !== MESSAGE_USER_TOOL_NAME);
+		pi.setActiveTools(main ? [...active, MESSAGE_USER_TOOL_NAME] : active);
+	};
 	pi.on("session_start", (event, ctx) => {
 		main = false;
 		if (treeMetadata(ctx)) return;
@@ -76,12 +82,10 @@ export function registerMainAgent(pi: ExtensionAPI, messageUser = false): void {
 			const canonicalFile = canonicalPath(file);
 			main = entries.some((entry) => samePath(canonicalPath(entry), canonicalFile));
 		}
-		// A main Agent's Session has `message_user`, unless `--exclude-tools` takes it out, which leaves it unregistered.
-		if (messageUser && pi.getAllTools().some((tool) => tool.name === MESSAGE_USER_TOOL_NAME)) {
-			const active = pi.getActiveTools().filter((name) => name !== MESSAGE_USER_TOOL_NAME);
-			pi.setActiveTools(main ? [...active, MESSAGE_USER_TOOL_NAME] : active);
-		}
+		activateMessageUser();
 	});
+	// Pi restores a branch's tools from its transcript as it moves there, which may leave `message_user` out.
+	pi.on("session_tree", activateMessageUser);
 	pi.on("before_agent_start", (event) => {
 		if (main) event.systemPromptOptions.sections.main_agent = instructions;
 	});
