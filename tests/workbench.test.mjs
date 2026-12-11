@@ -71,3 +71,13 @@ test("with toUser, a main Agent's turn keeps only what it said through message_u
 	// Without it, as before: the turn's last answer.
 	assert.match(show(messages, { working: false }), /Second question\s+─── Worked for 3s, 1 step: read ───\s+Nothing to say/);
 });
+
+test("with toUser, what message_user said sits after the rule as an answer does, one blank line apart", () => {
+	const told = (value, timestamp) => ({ role: "toolResult", toolCallId: value, toolName: "message_user", content: [text("Message sent.")], details: { toUser: { text: value } }, isError: false, timestamp });
+	const lines = (messages, options) => stripVTControlCharacters(conversation(modules, messages, { outputPad: 1, working: false, ...options }).render(100).join("\n")).split("\n").map((line) => line.trimEnd());
+	const plain = lines([user("Question", 0), reply([call("bash")], 1000), reply([text("It is done.")], 5000, "stop")]);
+	const toUser = lines([user("Question", 0), reply([call("bash")], 1000), reply([call("message_user")], 2000), told("It is done.", 3000), reply([text("Record")], 5000, "stop")], { toUser: true });
+	assert.deepEqual(toUser, plain);
+	const two = lines([user("Question", 0), reply([call("bash")], 1000), reply([call("message_user")], 2000), told("First.", 3000), reply([call("message_user")], 4000), told("Second.", 4500), reply([text("Record")], 5000, "stop")], { toUser: true });
+	assert.deepEqual(two.slice(two.indexOf("First.".padStart(7)), two.indexOf("Second.".padStart(8)) + 1), [" First.", "", " Second."]);
+});

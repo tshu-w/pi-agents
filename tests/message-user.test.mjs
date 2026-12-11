@@ -92,3 +92,24 @@ test("an input no user wrote that wakes a main Agent with message_user says when
 		session.dispose();
 	}
 });
+
+test("message_user's reply sits in the terminal as an answer does, a blank line above", async () => {
+	pi.initTheme("dark");
+	const session = await start({ messageUser: true, main: true });
+	const definition = session.getToolDefinition("message_user");
+	const strip = (lines) => lines.map((line) => line.replace(/\x1b\[[0-9;]*m|\x1b\][^\x07]*\x07/g, "").trimEnd());
+	const told = (text) => {
+		const component = new pi.ToolExecutionComponent("message_user", "m1", { text }, {}, definition, { requestRender() {} }, session.cwd);
+		component.updateResult({ content: [{ type: "text", text: "Message sent." }], details: { toUser: { text } }, isError: false });
+		return strip(component.render(60));
+	};
+	const answer = (text) => {
+		const component = new pi.AssistantMessageComponent(undefined, true, pi.getMarkdownTheme(), undefined, 1);
+		component.updateContent({ role: "assistant", content: [{ type: "text", text }], stopReason: "stop", timestamp: 0 });
+		return strip(component.render(60));
+	};
+	assert.deepEqual(told("It is done."), answer("It is done."));
+	assert.deepEqual([...told("First."), ...told("Second.")], [...answer("First."), ...answer("Second.")]);
+	await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+	session.dispose();
+});
