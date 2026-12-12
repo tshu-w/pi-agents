@@ -28,6 +28,7 @@ export function registerMainAgent(pi: ExtensionAPI, messageUser = false): { wake
 		pi.registerTool({
 			name: MESSAGE_USER_TOOL_NAME, label: "Message user",
 			description: "Send the user a message, only when the user needs to hear from you. The rest of your output is a record of your work, not a message to the user.",
+			promptSnippet: "Send the user a message",
 			parameters: Type.Object({ text: Type.String({ description: "What to say to the user" }) }),
 			defaultActive: false, renderShell: "self", renderCall: () => new Container(),
 			renderResult: (result, { isPartial }, _theme, ctx) => {
