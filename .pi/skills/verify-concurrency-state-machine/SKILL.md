@@ -1,6 +1,6 @@
 ---
 name: verify-concurrency-state-machine
-description: "Model-check pi-agents concurrency scheduling, wait and send delivery, and shutdown offline boundaries with breadth-first search. Use before finishing any change to TreeScheduler, Agents turn, wait, abort, shutdown, or restore logic, wait.ts hold and release, or Programs end, notify, shutdown, or restore."
+description: "Model-check pi-agents concurrency scheduling, wait and send delivery, and shutdown offline boundaries with breadth-first search. Use before finishing any change to TreeScheduler, Agents turn, wait, abort, shutdown, or restore logic, wait.ts hold and waitFor, or Programs end, stop, wait, shutdown, or restore."
 ---
 
 # Verify concurrency state machine
@@ -9,18 +9,18 @@ This skill checks `pi-agents` scheduling and delivery state machines with explic
 
 ## Covered source
 
-Sync commit is `d2bd6c2`. Check whether covered files changed since that commit:
+Sync commit is `f765677`. Check whether covered files changed since that commit:
 
 ```bash
-git diff d2bd6c2 -- src/agents/scheduler.ts src/agents/agents.ts src/agents/wait.ts src/programs/programs.ts src/programs/tool.ts src/programs/execute.ts
+git diff f765677 -- src/agents/scheduler.ts src/agents/agents.ts src/agents/wait.ts src/programs/programs.ts src/programs/tool.ts src/programs/execute.ts
 ```
 
 Covered files and functions:
 
 - `src/agents/scheduler.ts`, `TreeScheduler.acquireQueued`, `release`, `suspend`, `resume`, `drain`, `dropRunning`
-- `src/agents/agents.ts`, `Agents.add`, `join`, `enqueue`, `pump`, `runTurn`, `finish`, `end`, `persist`, `notifyLater`, `wait`, `whileSuspended`, `abort`, `stop`, `shutdown`, `restore`, `reportOffline`, `state`
-- `src/agents/wait.ts`, `hold`, `release`, `waitFor`
-- `src/programs/programs.ts`, `Programs.end`, `notify`, `stop`, `wait`, `shutdown`, `restore`, `reportOffline`
+- `src/agents/agents.ts`, `Agents.add`, `enqueue`, `pump`, `runTurn`, `finish`, `end`, `persist`, `notifyLater`, `wait`, `whileSuspended`, `abort`, `stop`, `shutdown`, `restore`, `reportOffline`, `state`
+- `src/agents/wait.ts`, `hold`, `waitFor`
+- `src/programs/programs.ts`, `Programs.end`, `stop`, `wait`, `shutdown`, `restore`
 - `src/programs/tool.ts`, `runProgram` cleanup before `Programs.end`
 - `src/programs/execute.ts`, `ProgramOutcome` and `aborted` mapping
 
@@ -37,7 +37,7 @@ Pass `--verbose` to print full traces for mutant checks. A mutant is a deliberat
 The script checks only the models. After changing covered source files, also run the source regression tests:
 
 ```bash
-node --test tests/agents.test.mjs tests/programs.test.mjs
+node tests/run.mjs --test tests/agents.test.mjs tests/programs.test.mjs
 ```
 
 ## Invariants

@@ -60,7 +60,7 @@ function dropRunning(s: State, id: AgentId): boolean {
 	return true;
 }
 
-// Mirrors TreeScheduler.drain (src/agents/scheduler.ts:132-162)
+// Mirrors TreeScheduler.drain (src/agents/scheduler.ts:131-147)
 function drain(s: State, bugSkipCap = false): void {
 	while (bugSkipCap || s.running.length < s.maxConcurrent) {
 		if (s.resumeWaiters.length > 0) {
@@ -87,7 +87,7 @@ function drain(s: State, bugSkipCap = false): void {
 	}
 }
 
-// Mirrors TreeScheduler.suspend (src/agents/scheduler.ts:55-68)
+// Mirrors TreeScheduler.suspend (src/agents/scheduler.ts:55-65)
 function suspend(s: State, id: AgentId): boolean {
 	const existing = s.suspended[id];
 	if (existing) {
@@ -100,7 +100,7 @@ function suspend(s: State, id: AgentId): boolean {
 	return true;
 }
 
-// Mirrors TreeScheduler.release (src/agents/scheduler.ts:45-53)
+// Mirrors TreeScheduler.release (src/agents/scheduler.ts:37-53)
 function release(s: State, id: AgentId): void {
 	dropRunning(s, id);
 	delete s.suspended[id];
@@ -244,7 +244,7 @@ function buildSchedulerModel(opts: {
 					out.push({ action: `A:wait[${wi}].resume`, next: n });
 				}
 
-				// 6b. Microtask catch continuation after resume's acquireQueued rejects (src/agents/scheduler.ts:104-120)
+				// 6b. Microtask catch continuation after resume's acquireQueued rejects (src/agents/scheduler.ts:95-103)
 				if (s.aWaits[wi] === "resuming_rejected") {
 					const n = clone(s);
 					const st = n.suspended.A;
@@ -256,7 +256,7 @@ function buildSchedulerModel(opts: {
 					out.push({ action: `A:wait[${wi}].resumeRejected`, next: n });
 				}
 
-				// 6c. Microtask try continuation after resume's acquireQueued resolves (src/agents/scheduler.ts:121-140)
+				// 6c. Microtask try continuation after resume's acquireQueued resolves (src/agents/scheduler.ts:104-110)
 				if (s.aWaits[wi] === "resuming_got_slot") {
 					const n = clone(s);
 					const st = n.suspended.A;
@@ -274,7 +274,7 @@ function buildSchedulerModel(opts: {
 					out.push({ action: `A:wait[${wi}].resumeResolved`, next: n });
 				}
 
-				// 6d. Microtask continuation after awaiting state.resuming settles (src/agents/scheduler.ts:86-99)
+				// 6d. Microtask continuation after awaiting state.resuming settles (src/agents/scheduler.ts:75-87)
 				if (s.aWaits[wi] === "resuming_waiting" && (!s.suspended.A || !s.suspended.A.resuming)) {
 					const n = clone(s);
 					const st = n.suspended.A;

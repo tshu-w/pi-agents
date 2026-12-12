@@ -1,11 +1,11 @@
 import { checkModel, type CheckResult, type Model, type MutantResult, type Transition } from "./bfs.ts";
 
 // Covers:
-// - src/agents/agents.ts: Agents.{add, join, enqueue, pump, runTurn, finish, end, notifyLater, abort, stop, wait}
-// - src/agents/wait.ts: hold, release, waitFor
+// - src/agents/agents.ts: Agents.{add, enqueue, pump, runTurn, finish, end, notifyLater, abort, stop, wait}
+// - src/agents/wait.ts: hold, waitFor
 
 type InputId = "i1" | "i2";
-type InputState = "none" | "queued" | "running" | "completed" | "aborted";
+type InputState = "none" | "queued" | "running" | "completed" | "cancelled";
 
 interface InputRec {
 	id: InputId;
@@ -18,7 +18,7 @@ interface InputRec {
 interface NoticeObj {
 	id: number;
 	inputs: InputId[];
-	status: "completed" | "aborted";
+	status: "completed" | "cancelled";
 	delivered: boolean;
 }
 
@@ -28,7 +28,7 @@ interface WaitRec {
 }
 
 type Microtask =
-	| { kind: "notifyLater"; inputs: InputId[]; status: "completed" | "aborted" }
+	| { kind: "notifyLater"; inputs: InputId[]; status: "completed" | "cancelled" }
 	| { kind: "runTurnFinally" };
 
 interface State {
@@ -49,7 +49,7 @@ interface State {
 	waits: [WaitRec, WaitRec];
 	i2Sent: boolean;
 	abortCalled: boolean;
-	delivered: Array<{ input: InputId; status: "completed" | "aborted" }>;
+	delivered: Array<{ input: InputId; status: "completed" | "cancelled" }>;
 	notifyFailBudget: number;
 }
 
@@ -84,14 +84,14 @@ function clone(s: State): State {
 }
 
 function isEnded(st: InputState): boolean {
-	return st === "completed" || st === "aborted";
+	return st === "completed" || st === "cancelled";
 }
 
 function hasPending(s: State): boolean {
 	return (["i1", "i2"] as InputId[]).some((id) => s.inputs[id].state === "queued" || s.inputs[id].state === "running");
 }
 
-// Mirrors Agents.pump (src/agents/agents.ts:645-657)
+// Mirrors Agents.pump (src/agents/agents.ts:395-405)
 function pump(s: State): void {
 	if (s.turn || s.agentRunning) return;
 	const head = s.queue.shift();
@@ -100,7 +100,7 @@ function pump(s: State): void {
 	s.agentRunning = true;
 }
 
-function endInputs(s: State, ids: InputId[], outcome: "completed" | "aborted", withholdInto?: InputId[], releaseWithheld: InputId[] = []): void {
+function endInputs(s: State, ids: InputId[], outcome: "completed" | "cancelled", withholdInto?: InputId[], releaseWithheld: InputId[] = []): void {
 	const notices: InputId[] = [];
 	for (const id of ids) {
 		const rec = s.inputs[id];
@@ -117,9 +117,9 @@ function endInputs(s: State, ids: InputId[], outcome: "completed" | "aborted", w
 		return;
 	}
 	const all = [...notices, ...releaseWithheld];
-	const byStatus = new Map<"completed" | "aborted", InputId[]>();
+	const byStatus = new Map<"completed" | "cancelled", InputId[]>();
 	for (const id of all) {
-		const st = s.inputs[id].state as "completed" | "aborted";
+		const st = s.inputs[id].state as "completed" | "cancelled";
 		byStatus.set(st, [...(byStatus.get(st) ?? []), id]);
 	}
 	for (const [status, group] of byStatus.entries()) {
@@ -178,7 +178,7 @@ function buildWaitSendModel(opts: {
 				const n = clone(s);
 				const mt = n.microtasks.shift()!;
 				if (mt.kind === "runTurnFinally") {
-					// src/agents/agents.ts:654-656: agent.running = undefined; this.pump(agent);
+					// src/agents/agents.ts:404: agent.running = undefined; this.pump(agent);
 					n.agentRunning = false;
 					pump(n);
 					out.push({ action: "microtask:runTurn.finally(pump)", next: n });
@@ -218,7 +218,7 @@ function buildWaitSendModel(opts: {
 					n.i2Sent = true;
 					const afterAbort = Boolean(n.turn?.aborted);
 					n.inputs.i2 = { id: "i2", state: "queued", silent: false, inOutbox: true, createdAfterAbort: afterAbort };
-					// src/agents/agents.ts:627 (commit 75fe85f):
+					// src/agents/agents.ts:382:
 					// if (delivery !== "steer" || !agent.turn || agent.turn.abort.signal.aborted) return this.enqueue(agent, input);
 					const canJoin = delivery === "steer" && n.turn !== null && (opts.bugJoinAbortingTurn ? true : !n.turn.aborted);
 					if (!canJoin) {
@@ -245,7 +245,7 @@ function buildWaitSendModel(opts: {
 						}
 					}
 					const queued = n.queue.splice(0);
-					endInputs(n, queued, "aborted", n.turn?.withheld);
+					endInputs(n, queued, "cancelled", n.turn?.withheld);
 					if (n.turn) n.turn.aborted = true;
 					out.push({ action: `owner:abort(A, silent=${silent})`, next: n });
 				}
@@ -265,9 +265,9 @@ function buildWaitSendModel(opts: {
 				const turn = n.turn!;
 				turn.finished = true;
 				n.turn = null;
-				const outcome = turn.aborted ? "aborted" : "completed";
+				const outcome = turn.aborted ? "cancelled" : "completed";
 				endInputs(n, turn.inputs, outcome, undefined, turn.withheld);
-				// pump(n) here is a no-op because n.agentRunning is still true (src/agents/agents.ts:646,710)
+				// pump(n) here is a no-op because n.agentRunning is still true (src/agents/agents.ts:396,456)
 				pump(n);
 				n.microtasks.push({ kind: "runTurnFinally" });
 				out.push({ action: `agent:finish(${outcome})`, next: n });
@@ -310,7 +310,7 @@ function buildWaitSendModel(opts: {
 						n.waits[wi].phase = "done";
 						const heldIds = n.waits[wi].heldNoticeIds;
 						n.waits[wi].heldNoticeIds = [];
-						// src/agents/wait.ts:123-126 (commit 75fe85f):
+						// src/agents/wait.ts:68-71:
 						// Only marks delivered=true when notify() !== false!
 						if (opts.bugMarkDeliveredBeforeNotify) {
 							for (const id of heldIds) n.notices.find((x) => x.id === id)!.delivered = true;
@@ -358,8 +358,8 @@ function buildWaitSendModel(opts: {
 			},
 			{
 				name: "NoSpuriousAbortOfNewSendAfterAbort",
-				description: "An input sent AFTER abort() started is not killed as 'aborted' by the dying turn",
-				check: (s) => !s.inputs.i2.createdAfterAbort || s.inputs.i2.state !== "aborted",
+				description: "An input sent AFTER abort() started is not killed as 'cancelled' by the dying turn",
+				check: (s) => !s.inputs.i2.createdAfterAbort || s.inputs.i2.state !== "cancelled",
 			},
 		],
 	};

@@ -122,6 +122,7 @@ async function cmdInit(flags) {
       defaultModel: 'fake',
       defaultTools: ['+program'],
       quietStartup: true,
+      radiusIntroShown: true,
     }, null, 2) + '\n',
     'utf8',
   );

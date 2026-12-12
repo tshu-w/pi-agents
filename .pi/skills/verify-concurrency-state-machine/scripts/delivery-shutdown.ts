@@ -2,11 +2,11 @@ import { checkModel, type CheckResult, type Model, type MutantResult, type Trans
 
 // Covers:
 // - src/agents/agents.ts: Agents.{end, persist, notifyLater, wait, shutdown, restore, reportOffline}
-// - src/agents/wait.ts: hold, release, waitFor
-// - src/programs/programs.ts: Programs.{end, notify, stop, wait, shutdown, restore, reportOffline}
+// - src/agents/wait.ts: hold, waitFor
+// - src/programs/programs.ts: Programs.{end, stop, wait, shutdown, restore}
 // - src/programs/tool.ts: runProgram (executeProgram -> finally cleanup -> return)
 
-type InputState = "queued" | "running" | "completed" | "failed" | "aborted";
+type InputState = "queued" | "running" | "completed" | "failed" | "cancelled";
 
 interface AgentDeliveryState {
 	// Target 1 (tracked in detail)
@@ -45,18 +45,18 @@ function cloneA(s: AgentDeliveryState): AgentDeliveryState {
 }
 
 function isEndedA(st: InputState): boolean {
-	return st === "completed" || st === "failed" || st === "aborted";
+	return st === "completed" || st === "failed" || st === "cancelled";
 }
 
 function persistAgent(s: AgentDeliveryState): void {
-	// src/agents/agents.ts: if (this.closing && !agent.record.inputs.some((input) => !ended(input))) return;
+	// src/agents/agents.ts:518: if (this.program || (this.closing && !agent.record.inputs.some(i => !ended(i)))) return;
 	if (s.closing && isEndedA(s.inputState)) return;
 	s.persistedState = s.inputState;
 	s.persistedResult = s.inputResult;
 	s.persistedOffline = s.inputOffline;
 }
 
-function endAgentInput(s: AgentDeliveryState, outcome: "completed" | "failed" | "aborted", result: "" | "real"): void {
+function endAgentInput(s: AgentDeliveryState, outcome: "completed" | "failed" | "cancelled", result: "" | "real"): void {
 	if (isEndedA(s.inputState)) return;
 	s.inputState = outcome;
 	s.inputResult = result;
@@ -109,7 +109,7 @@ function buildAgentDeliveryModel(opts: { name: string; bugMarkOfflineOnShutdown?
 			if (s.restarted) return [];
 			const out: Transition<AgentDeliveryState>[] = [];
 
-			// 1. Owner starts wait([T1, T2]); src/agents/agents.ts:449-458 filters to currently pending targets only
+			// 1. Owner starts wait([T1, T2]); src/agents/agents.ts:274 filters to currently pending targets only
 			if (s.waitPhase === "none" && !s.closing && (!isEndedA(s.inputState) || s.t2Pending)) {
 				const n = cloneA(s);
 				n.waitPhase = "waiting";
@@ -128,19 +128,19 @@ function buildAgentDeliveryModel(opts: { name: string; bugMarkOfflineOnShutdown?
 			if (s.turnActive && s.sessionOutcome !== "none") {
 				const n = cloneA(s);
 				n.turnActive = false;
-				const outcome = !n.turnAborted ? n.sessionOutcome : "aborted";
+				const outcome = !n.turnAborted ? n.sessionOutcome : "failed";
 				const result = n.sessionOutcome === "failed" ? "" : "real";
 				if (outcome === "completed") n.genuinelyCompleted = true;
 				endAgentInput(n, outcome, result);
 				out.push({ action: `T1:finish(${outcome})`, next: n });
 			}
 
-			// 4. T1 aborted turn finishes
+			// 4. T1 aborted turn finishes (shutdown passes ending: { outcome: "failed", result: OFFLINE_RESULT })
 			if (s.turnActive && s.turnAborted && s.sessionOutcome === "none") {
 				const n = cloneA(s);
 				n.turnActive = false;
-				endAgentInput(n, "aborted", "");
-				out.push({ action: "T1:finish(aborted)", next: n });
+				endAgentInput(n, "failed", "");
+				out.push({ action: "T1:finish(failed_offline)", next: n });
 			}
 
 			// 5. T2 finishes (normally or after shutdown abort)
@@ -218,13 +218,13 @@ function buildAgentDeliveryModel(opts: { name: string; bugMarkOfflineOnShutdown?
 				let rResult: string = n.persistedResult;
 				let rOffline = n.persistedOffline;
 				if (!isEndedA(rState)) {
-					rState = "aborted";
+					rState = "failed";
 					rResult = "The process exited before this input ended.";
 					rOffline = true;
 				}
 				if (n.inOutbox) {
 					if (rOffline) {
-						n.deliveries.push({ status: "aborted", body: "OFFLINE_RESULT", source: "offline_report" });
+						n.deliveries.push({ status: "failed", body: "OFFLINE_RESULT", source: "offline_report" });
 					} else {
 						n.deliveries.push({ status: rState, body: rResult, source: "offline_report" });
 					}
@@ -261,11 +261,11 @@ function buildAgentDeliveryModel(opts: { name: string; bugMarkOfflineOnShutdown?
 }
 
 // ============================================================================
-// Part B: Programs + wait.ts + shutdown + restore + reportOffline (commit 75fe85f)
+// Part B: Programs + wait.ts + shutdown + restore
 // Splits executeProgram() return and runProgram() finally cleanup before Programs.end()
 // ============================================================================
 
-type ProgramOutcome = "completed" | "failed" | "stopped";
+type ProgramOutcome = "succeeded" | "failed" | "cancelled";
 type ProgramState = "running" | ProgramOutcome;
 
 interface ProgramDeliveryState {
@@ -350,7 +350,7 @@ function buildProgramDeliveryModel(opts: {
 			if (s.restarted) return [];
 			const out: Transition<ProgramDeliveryState>[] = [];
 
-			// 1. Owner starts program.wait([P1, P2]); src/programs/programs.ts:209-214 filters to running programs only
+			// 1. Owner starts program.wait([P1, P2]); src/programs/programs.ts:134-141 filters to running programs only
 			if (s.waitPhase === "none" && !s.closing && (s.recordState === "running" || s.p2Running)) {
 				const n = cloneP(s);
 				n.waitPhase = "waiting";
@@ -386,23 +386,26 @@ function buildProgramDeliveryModel(opts: {
 				out.push({ action: "owner:programs.stop(P1)", next: n });
 			}
 
-			// 3. P1 cleanup finishes -> Programs.end() + Programs.notify()
+			// 3. P1 cleanup finishes -> Programs.end() (with inline hold/notify)
 			if (s.recordState === "running" && s.scriptResult !== "none") {
 				const n = cloneP(s);
 				const aborted = n.scriptResult === "aborted_by_shutdown" || n.scriptResult === "aborted_by_stop";
 				if (n.scriptResult === "completed") {
-					n.recordState = "completed";
+					n.recordState = "succeeded";
 					n.recordBody = "real";
 				} else if (n.scriptResult === "timeout") {
-					n.recordState = "stopped";
+					n.recordState = "failed";
 					n.recordBody = "timeout";
+				} else if (n.scriptResult === "aborted_by_stop") {
+					n.recordState = "cancelled";
+					n.recordBody = "abort";
 				} else {
-					n.recordState = "stopped";
+					n.recordState = "failed";
 					n.recordBody = "abort";
 				}
-				const programAborted = n.recordState === "stopped" && aborted;
+				const programAborted = aborted;
 				const silenced = Boolean(n.silent && programAborted);
-				// src/programs/programs.ts:223-227:
+				// src/programs/programs.ts:157-159:
 				if (n.closing && !silenced) {
 					if (opts.bugClosingMarksTimeoutOffline) {
 						n.recordOffline = true;
@@ -413,7 +416,7 @@ function buildProgramDeliveryModel(opts: {
 					}
 				}
 				persistProgram(n);
-				// src/programs/programs.ts:235: if (!silenced) this.notify(record);
+				// src/programs/programs.ts:166-171: if (!silenced && !this.closing) ...
 				if (!silenced && !n.closing) {
 					if ((n.waitPhase === "waiting" || n.waitPhase === "woken") && n.waitHoldsP1) {
 						n.heldNotice = { status: n.recordState, body: n.recordBody, delivered: false };
@@ -473,7 +476,7 @@ function buildProgramDeliveryModel(opts: {
 				out.push({ action: "owner:programs.shutdown(closing=true, stopAll)", next: n });
 			}
 
-			// 8. Restart: restore() + reportOffline()
+			// 8. Restart: restore() (with inline offline/undelivered reporting, src/programs/programs.ts:57-73)
 			if (s.shutdownStarted && s.recordState !== "running" && !s.p2Running && (s.waitPhase === "none" || s.waitPhase === "done")) {
 				const n = cloneP(s);
 				n.restarted = true;
@@ -482,20 +485,20 @@ function buildProgramDeliveryModel(opts: {
 				let rOffline = n.persistedOffline;
 				const rUndelivered = n.persistedUndelivered;
 				if (rState === "running") {
-					rState = "stopped";
+					rState = "failed";
 					rOffline = true;
 				}
 				if (rOffline || rUndelivered) {
 					const preserveNotice = opts.bugReportOfflineDropsCompleted
-						? rState !== "completed" && (rUndelivered || rState !== "stopped")
-						: rUndelivered || rState !== "stopped";
+						? rUndelivered && rState !== "succeeded"
+						: rUndelivered;
 					if (preserveNotice) {
 						n.deliveries.push({ status: rState, body: rBody, source: "offline_report" });
 					} else {
-						n.deliveries.push({ status: "stopped", body: "OFFLINE_RESULT", source: "offline_report" });
+						n.deliveries.push({ status: "failed", body: "OFFLINE_RESULT", source: "offline_report" });
 					}
 				}
-				out.push({ action: "restart:programs.restore+reportOffline", next: n });
+				out.push({ action: "restart:programs.restore", next: n });
 			}
 
 			return out;
@@ -516,7 +519,7 @@ function buildProgramDeliveryModel(opts: {
 				description: "P1 delivers its result at least once unless explicitly stopped and aborted",
 				check: (s) => {
 					const terminal = s.restarted || (s.recordState !== "running" && !s.p2Running && (s.waitPhase === "none" || s.waitPhase === "done") && !s.closing);
-					const silencedStop = s.silent && s.recordState === "stopped" && (s.scriptResult === "aborted_by_stop" || s.scriptResult === "aborted_by_shutdown");
+					const silencedStop = s.silent && (s.scriptResult === "aborted_by_stop" || s.scriptResult === "aborted_by_shutdown");
 					return !terminal || silencedStop || s.deliveries.length >= 1;
 				},
 			},
