@@ -2,13 +2,17 @@
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-12
+
 ### Added
 
-- Pi 1.9.0 support: `program` lists the tools scripts can call in a `program` system prompt section of each Agent's prompt, as Pi's own `codemode` lists them from 1.9.0 in its `codemode` section, and gives scripts the tools' guidelines. pi-agents checks the Pi internals it uses before it patches any, and names a missing one.
+- Pi 1.9.0 and 1.10.0 support: `program` lists the tools scripts can call in a `program` system prompt section of each Agent's prompt, as Pi's own `codemode` lists them in its `codemode` section, gives scripts the tools' guidelines, and supports Pi 1.10.0's 5-argument `createCodemodeSection` and pending namespaces. pi-agents checks the Pi internals it uses before it patches any, and names a missing one.
 - A Program's `models.*` usage in the background, moved there, or run by `/program` is recorded in its caller's Session as `program` usage, one entry per model, which the footer and `/session` count; an owned Agent passes it on to its owner as it passes on `subagent` usage. In the foreground, its tool result already carries it.
+- Owned and nested Agents' usage rolls up to the owner and root Session.
 - `agent`'s `read` returns the latest entries of a visible Agent's conversation, or with `entryId` one entry in full, also while it works.
 - `messageUser` (default `false`): when on, a main Agent speaks to the user only through `message_user`, whose result carries what it said as `details.toUser`; it shows as its reply, and the workbench preview folds the rest of a turn.
 - With `messageUser`, an Agent's message, notification, or result that wakes the main Agent ends with when the user last wrote and how many messages it has sent them since; its `details.notes` lists the note, for clients to leave out.
+- Sending a `followUp` to a root Agent whose turn is in progress reports that it is queued.
 
 ### Changed
 
@@ -20,6 +24,13 @@
 - `wait` ends with `All awaited Agents have ended.` or `All awaited Programs have ended.` instead of `Wait completed.`, and names the rest as `Still running:` for Agents too. A failed Program names its Agent calls as `Agent calls made before the script ended`.
 - The `agent` and `program` tools no longer add usage guidelines to the system prompt.
 - `wait` of `agent` and `program` defaults to 300 seconds instead of 30.
+
+### Fixed
+
+- Drop owned MCP tools when they move off direct exposure, and read an entry's lines without the 200-line cap.
+- Keep `message_user` active after tree navigation and preserve prompt marks and terminal spacing on its reply.
+- Cache workbench previews, snapshot session locks, and fix preview seen-state tracking across turns and close.
+- Create the session directory before writing branched sessions.
 
 ## [0.7.1] - 2026-12-03
 
