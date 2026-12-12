@@ -4,13 +4,13 @@ import { spawn } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fixture, killAndWait, readJsonl, sessionHeader, sessionStatus, spawnLockHolder } from "./helpers.mjs";
 
 // Everything a woken root needs is inherited through the environment.
 const home = mkdtempSync("/tmp/pa-roots-");
 const agentDir = join(home, "agent");
 const sessionDir = join(agentDir, "sessions");
-const model = fileURLToPath(new URL("./fixtures/model.ts", import.meta.url));
+const model = fixture("model.ts");
 mkdirSync(agentDir, { recursive: true });
 writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ extensions: [model] }));
 Object.assign(process.env, {
@@ -20,16 +20,15 @@ Object.assign(process.env, {
 	PI_SKIP_VERSION_CHECK: "1",
 	PI_TELEMETRY: "0",
 });
-const { pi, PI_PACKAGE, EXTENSION: extension, textOf, until } = await import("./pi.mjs");
+const { pi, PI_PACKAGE, EXTENSION: extension, textOf, until, closeSession, execTool } = await import("./pi.mjs");
 const { statePaths } = await import("../src/roots/paths.mjs");
+const { sendViaDaemon } = await import("../src/daemon/client.mjs");
 const { openStream, request } = await import("../src/roots/transport.mjs");
 const { hostSessionFile, listHosts } = await import("../src/host/client.mjs");
 const { reserve } = await import("../src/roots/locks.mjs");
 const { default: lockExtension } = await import("../src/roots/lock-extension.mjs");
 const paths = statePaths();
 const cli = join(PI_PACKAGE, "dist/bundle/cli.js");
-
-const entriesOf = (file) => readFileSync(file, "utf8").trim().split("\n").map((line) => JSON.parse(line));
 
 /** Writes a root Session that is not loaded anywhere. */
 function offlineRoot(id, name) {
@@ -68,14 +67,8 @@ async function startRoot() {
 	await session.setModel(session.modelRuntime.getModel("agents-test", "fake"));
 	await session.bindExtensions({ mode: "print" });
 	sessionManager.appendSessionInfo("sender");
-	const tool = session.getToolDefinition("agent");
 	let calls = 0;
-	const call = async (args) => {
-		const id = `test-${++calls}`;
-		const signal = new AbortController().signal;
-		const result = await tool.execute(id, args, signal, undefined, session.extensionRunner.createToolContext(id, signal));
-		return textOf(result.content);
-	};
+	const call = async (args) => textOf((await execTool(session, "agent", args, { id: `test-${++calls}` })).content);
 	return { session, sessionManager, call };
 }
 
@@ -88,8 +81,7 @@ after(async () => {
 		process.kill(daemon.pid, "SIGTERM");
 	} catch { /* the daemon did not start */ }
 	for (const host of await listHosts(paths)) process.kill(host.pid, "SIGTERM");
-	await sender.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
-	sender.session.dispose();
+	await closeSession(sender.session);
 	rmSync(home, { recursive: true, force: true });
 });
 
@@ -103,7 +95,7 @@ test("an input starts the offline root in a host on its active branch, which ans
 	// The model is the one the active branch sets, not the abandoned branch's later change.
 	assert.match(await sender.call({ action: "list", query: "reviewer" }), /reviewer \(offline-\)  idle  agents-test\/fake  \//);
 	assert.equal(await sender.call({ action: "send", target: "reviewer", message: "hello" }), "Input accepted by reviewer (offline-).");
-	const answered = await until(() => entriesOf(target.file).find((entry) => entry.type === "message" && entry.message.role === "assistant"), "answer");
+	const answered = await until(() => readJsonl(target.file).find((entry) => entry.type === "message" && entry.message.role === "assistant"), "answer");
 	assert.match(textOf(answered.message.content), /^answer:<agent-message name="sender" [^>]*note="The sender does not see your answer; use send to reply">\nhello\n/);
 	const [host] = (await listHosts(paths)).filter((entry) => entry.session?.id === target.id);
 	assert.equal(host.attached, false);
@@ -122,7 +114,6 @@ test("an input starts the offline root in a host on its active branch, which ans
 
 test("the daemon recovers launch paths supplied by a sender whose installation was removed", async () => {
 	const target = offlineRoot("upgraded-root", "upgraded-root");
-	const { sendViaDaemon } = await import("../src/daemon/client.mjs");
 	const message = { id: "upgraded-message", sender: { id: "sender" }, recipient: target.id, body: "hello" };
 	const receipt = await sendViaDaemon(paths, message, {
 		sessionDir,
@@ -130,14 +121,13 @@ test("the daemon recovers launch paths supplied by a sender whose installation w
 	});
 	assert.equal(receipt.messageId, message.id);
 	assert.equal(receipt.accepted, true);
-	await until(() => entriesOf(target.file).some((entry) => entry.type === "message" && entry.message.role === "assistant"), "upgraded root answer");
+	await until(() => readJsonl(target.file).some((entry) => entry.type === "message" && entry.message.role === "assistant"), "upgraded root answer");
 	const host = (await listHosts(paths)).find((entry) => entry.session?.id === target.id);
 	process.kill(host.pid, "SIGTERM");
 });
 
 test("a Pi that exits before accepting the message reports a startup failure", async () => {
 	const target = offlineRoot("failed-start", "failed-start");
-	const { sendViaDaemon } = await import("../src/daemon/client.mjs");
 	const script = join(home, "broken-pi.mjs");
 	writeFileSync(script, 'import "./missing-module.mjs";');
 	await assert.rejects(sendViaDaemon(paths, {
@@ -155,9 +145,9 @@ test("a disowned Agent is a root in a host of its own, which replies to its spaw
 	const listed = await until(async () => (await listHosts(paths)).find((entry) => entry.session?.name === "keeper"), "host");
 	assert.deepEqual([listed.session.cwd, listed.attached], [cwd, false]);
 	const file = hostSessionFile(listed);
-	assert.equal(entriesOf(file)[0].cwd, cwd);
-	assert.ok(!entriesOf(file).some((entry) => entry.customType === "pi-agents-tree"));
-	const answered = await until(() => entriesOf(file).find((entry) => entry.type === "message" && entry.message.role === "assistant"), "answer");
+	assert.equal(readJsonl(file)[0].cwd, cwd);
+	assert.ok(!readJsonl(file).some((entry) => entry.customType === "pi-agents-tree"));
+	const answered = await until(() => readJsonl(file).find((entry) => entry.type === "message" && entry.message.role === "assistant"), "answer");
 	assert.match(textOf(answered.message.content), /^answer:<agent-message name="sender" [^>]*note="The sender does not see your answer; use send to reply">\nhello\n/);
 	process.kill(listed.pid, "SIGTERM");
 	await until(async () => !(await listHosts(paths)).some((entry) => entry.pid === listed.pid), "host exit");
@@ -165,15 +155,10 @@ test("a disowned Agent is a root in a host of its own, which replies to its spaw
 
 test("a root whose Session another process holds without answering is busy", async () => {
 	const target = offlineRoot("held-d", "held");
-	const locksModule = new URL("../src/roots/locks.mjs", import.meta.url).href;
-	const holder = spawn(process.execPath, ["--input-type=module", "-e",
-		`const { reserve } = await import(${JSON.stringify(locksModule)}); reserve(${JSON.stringify(paths.locks)}, ${JSON.stringify(target.file)}, "held-d"); console.log("held"); setInterval(() => {}, 1000);`,
-	], { stdio: ["ignore", "pipe", "inherit"] });
+	const holder = await spawnLockHolder(paths.locks, target.file, "held-d");
 	children.push(holder);
-	await new Promise((resolve) => holder.stdout.once("data", resolve));
 	assert.match(await sender.call({ action: "list", query: "held" }), /held \(held-d\)\s+running/);
-	holder.kill("SIGKILL");
-	await new Promise((resolve) => holder.once("exit", resolve));
+	await killAndWait(holder);
 	assert.match(await sender.call({ action: "list", query: "held" }), /held \(held-d\)\s+idle/);
 });
 
@@ -182,15 +167,14 @@ test("a write to an offline root is rejected and does not wake it", async () => 
 	await assert.rejects(sender.call({ action: "send", target: "dormant", message: "note", deliverAs: "write" }), /dormant \(\S+\) is offline, and a write does not start it\. Send an input instead\./);
 	reserve(paths.locks, target.file, target.id).release();
 	assert.equal(existsSync(paths.session(target.id)), false);
-	assert.equal(entriesOf(target.file).length, 3);
+	assert.equal(readJsonl(target.file).length, 3);
 });
 
 test("an offline root the workbench marks by its real path behind a symlinked session directory is listed once", async () => {
 	const real = mkdtempSync(join(home, "real-"));
 	symlinkSync(real, join(sessionDir, "--linked--"));
 	const file = join(real, "linked-e.jsonl");
-	const timestamp = new Date().toISOString();
-	writeFileSync(file, `${JSON.stringify({ type: "session", version: 3, id: "linked-e", cwd: real, timestamp })}\n`);
+	writeFileSync(file, sessionHeader("linked-e", real));
 	mkdirSync(paths.state, { recursive: true });
 	const marks = existsSync(paths.workbench) ? JSON.parse(readFileSync(paths.workbench, "utf8")) : { version: 1, sessions: {} };
 	marks.sessions["linked-e"] = { sessionFile: file };
@@ -202,10 +186,7 @@ test("an offline root the workbench marks by its real path behind a symlinked se
 test("a root in another process is listed with its state and cannot be opened twice", async () => {
 	const target = offlineRoot("live-c", "live");
 	const first = runPi(["--session", target.file], target.cwd);
-	await until(async () => {
-		try { return (await request(paths.session(target.id), { action: "status" }, { timeoutMs: 1000 })).ready; }
-		catch (error) { if (!["ENOENT", "ECONNREFUSED"].includes(error.code)) throw error; }
-	}, "live root");
+	await until(async () => (await sessionStatus(paths.session(target.id)))?.ready, "live root");
 	assert.match(await sender.call({ action: "list", query: "live" }), /live \(live-c\)\s+idle/);
 
 	const second = runPi(["--session", target.file], target.cwd);
@@ -230,7 +211,7 @@ test("a root in another process is listed with its state and cannot be opened tw
 	assert.equal(shutdown, true);
 
 	await sender.call({ action: "send", target: "live-c", message: "note", deliverAs: "write" });
-	await until(() => entriesOf(target.file).some((entry) => entry.type === "custom_message" && entry.content.startsWith('<agent-message name="sender" ') && entry.content.includes("\nnote\n")), "write");
+	await until(() => readJsonl(target.file).some((entry) => entry.type === "custom_message" && entry.content.startsWith('<agent-message name="sender" ') && entry.content.includes("\nnote\n")), "write");
 });
 
 test("a followUp to a root in a turn reports that it is queued", async () => {
@@ -239,12 +220,9 @@ test("a followUp to a root in a turn reports that it is queued", async () => {
 	process.env.AGENTS_TEST_RELEASE = release;
 	const { child } = runPi(["--session", target.file], target.cwd);
 	delete process.env.AGENTS_TEST_RELEASE;
-	const status = async () => {
-		try { return await request(paths.session(target.id), { action: "status" }, { timeoutMs: 1000 }); }
-		catch (error) { if (!["ENOENT", "ECONNREFUSED"].includes(error.code)) throw error; }
-	};
+	const status = () => sessionStatus(paths.session(target.id));
 	await until(async () => (await status())?.ready, "busy root");
-	const answered = (text) => entriesOf(target.file).some((entry) => entry.type === "message" && entry.message.role === "assistant" && textOf(entry.message.content).includes(`\n${text}\n`));
+	const answered = (text) => readJsonl(target.file).some((entry) => entry.type === "message" && entry.message.role === "assistant" && textOf(entry.message.content).includes(`\n${text}\n`));
 	assert.equal(await sender.call({ action: "send", target: "busy-f", message: "first" }), "Input accepted by busy (busy-f).");
 	await until(async () => answered("first") && (await status())?.state === "idle", "first answer");
 	child.stdin.write(`${JSON.stringify({ type: "prompt", message: "hold" })}\n`);

@@ -3,34 +3,29 @@ import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { setTimeout as delay } from "node:timers/promises";
+import { fixture } from "./helpers.mjs";
 
 const home = mkdtempSync("/tmp/pa-root-runtime-");
 Object.assign(process.env, { PI_CODING_AGENT_DIR: home, PI_AGENTS_STATE_DIR: join(home, "state") });
 process.on("exit", () => rmSync(home, { recursive: true, force: true }));
 const { pi, gate, until } = await import("./pi.mjs");
 const { statePaths } = await import("../src/roots/paths.mjs");
-const { request } = await import("../src/roots/transport.mjs");
+const { listen, request } = await import("../src/roots/transport.mjs");
 const loader = new pi.DefaultResourceLoader({
-	cwd: home, agentDir: home, noExtensions: true, additionalExtensionPaths: [fileURLToPath(new URL("./fixtures/tree-extension.ts", import.meta.url))],
+	cwd: home, agentDir: home, noExtensions: true, additionalExtensionPaths: [fixture("tree-extension.ts")],
 });
 await loader.reload();
 assert.deepEqual(loader.getExtensions().errors, []);
 const { createRootRuntime, createReporter, treeChanged, treeIdle } = globalThis.piAgentsTree;
 
-test("a root stays busy while it receives a message from another root", async (t) => {
-	const manager = pi.SessionManager.create(home, join(home, "sessions"));
-	const id = manager.getSessionId();
+/** Starts a root runtime on `manager` whose Session holds the messages `inSession` names. */
+async function startRuntime(t, manager, receive = () => {}, { inSession = () => [], isTreeIdle = () => true } = {}) {
 	const events = new Map();
-	const entered = gate();
-	const receiving = gate();
 	const runtime = createRootRuntime({ on: (event, handler) => events.set(event, handler), getSessionName: () => undefined }, {
-		receivedIds: () => [],
-		treeIdle: () => treeIdle(id),
-		receive: async () => {
-			entered.open();
-			await receiving.promise;
-		},
+		receivedIds: inSession,
+		treeIdle: isTreeIdle,
+		receive,
 	});
 	t.after(() => runtime.stop());
 	await runtime.start({
@@ -38,6 +33,18 @@ test("a root stays busy while it receives a message from another root", async (t
 		isIdle: () => true, hasPendingMessages: () => false, isProjectTrusted: () => true,
 	});
 	events.get("resources_discover")();
+	return { runtime, events };
+}
+
+test("a root stays busy while it receives a message from another root", async (t) => {
+	const manager = pi.SessionManager.create(home, join(home, "sessions"));
+	const id = manager.getSessionId();
+	const entered = gate();
+	const receiving = gate();
+	await startRuntime(t, manager, async () => {
+		entered.open();
+		await receiving.promise;
+	}, { isTreeIdle: () => treeIdle(id) });
 	const socket = statePaths().session(id);
 	const receipt = request(socket, { action: "deliver", message: { id: "message", sender: { id: "sender" }, recipient: id, body: "work" } });
 	await entered.promise;
@@ -78,29 +85,12 @@ test("a reporter whose end frame fails at shutdown stops reporting until the nex
 	first.stale = true;
 	treeChanged();
 	const before = reports;
-	await new Promise((resolve) => setTimeout(resolve, 200));
+	await delay(200);
 	assert.equal(reports, before);
 
 	events.get("session_start")({}, context(pi.SessionManager.create(home, join(home, "sessions"))));
 	await until(() => reports > before, "a report after the next start");
 });
-
-/** Starts a root runtime on `manager` whose Session holds the messages `inSession` names. */
-async function startRuntime(t, manager, receive, inSession = () => []) {
-	const events = new Map();
-	const runtime = createRootRuntime({ on: (event, handler) => events.set(event, handler), getSessionName: () => undefined }, {
-		receivedIds: inSession,
-		treeIdle: () => true,
-		receive,
-	});
-	t.after(() => runtime.stop());
-	await runtime.start({
-		cwd: home, sessionManager: manager, model: { provider: "test", id: "fake" },
-		isIdle: () => true, hasPendingMessages: () => false, isProjectTrusted: () => true,
-	});
-	events.get("resources_discover")();
-	return { runtime, events };
-}
 
 test("an accepted message survives the recipient's exit and enters its Session once", async (t) => {
 	const manager = pi.SessionManager.create(home, join(home, "sessions"));
@@ -109,7 +99,7 @@ test("an accepted message survives the recipient's exit and enters its Session o
 	const inboxIds = () => JSON.parse(readFileSync(mailboxFile, "utf8")).inbox.map((message) => message.id);
 	const socket = statePaths().session(id);
 	const message = (name) => ({ id: name, sender: { id: "sender" }, recipient: id, body: name });
-	const first = await startRuntime(t, manager, () => {});
+	const first = await startRuntime(t, manager);
 	for (const name of ["queued", "entered"]) await request(socket, { action: "deliver", message: message(name) });
 	assert.deepEqual(inboxIds(), ["queued", "entered"]);
 	// It exits before its turn takes either message in.
@@ -117,7 +107,7 @@ test("an accepted message survives the recipient's exit and enters its Session o
 
 	const received = [];
 	const inSession = ["entered"];
-	const second = await startRuntime(t, manager, (delivered) => { received.push(delivered.id); }, () => inSession);
+	const second = await startRuntime(t, manager, (delivered) => { received.push(delivered.id); }, { inSession: () => inSession });
 	await until(() => received.length > 0, "redelivery");
 	// Until Pi writes the Session file, its entries are only in memory.
 	assert.deepEqual(inboxIds(), ["queued", "entered"]);
@@ -132,7 +122,6 @@ test("an accepted message survives the recipient's exit and enters its Session o
 });
 
 test("a host startup failure is reported immediately without an offline-write hint", async (t) => {
-	const { listen } = await import("../src/roots/transport.mjs");
 	const target = "failed-start-recipient";
 	let calls = 0;
 	const server = await listen(statePaths().session(target), {
@@ -143,7 +132,7 @@ test("a host startup failure is reported immediately without an offline-write hi
 		},
 	});
 	t.after(() => server.close());
-	const { runtime } = await startRuntime(t, pi.SessionManager.create(home, join(home, "sessions")), () => {});
+	const { runtime } = await startRuntime(t, pi.SessionManager.create(home, join(home, "sessions")));
 	await assert.rejects(runtime.send({ id: target, label: "worker" }, "write", "hello"), {
 		message: "worker could not start: Host launch failed: spawn /missing/node ENOENT",
 	});
@@ -151,7 +140,6 @@ test("a host startup failure is reported immediately without an offline-write hi
 });
 
 test("a send whose delivery is uncertain is sent again once with the same message ID", async (t) => {
-	const { listen } = await import("../src/roots/transport.mjs");
 	const target = "uncertain-recipient";
 	const ids = [];
 	const server = await listen(statePaths().session(target), {
@@ -163,7 +151,7 @@ test("a send whose delivery is uncertain is sent again once with the same messag
 		},
 	});
 	t.after(() => server.close());
-	const { runtime } = await startRuntime(t, pi.SessionManager.create(home, join(home, "sessions")), () => {});
+	const { runtime } = await startRuntime(t, pi.SessionManager.create(home, join(home, "sessions")));
 	await runtime.send({ id: target, label: target }, "write", "hello");
 	assert.equal(ids.length, 2);
 	assert.equal(ids[0], ids[1]);

@@ -4,11 +4,13 @@ import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { createRequire } from "node:module";
+import net from "node:net";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
+import { fixture, killAndWait, sessionStatus, spawnLockHolder } from "./helpers.mjs";
 
 const require = createRequire(import.meta.url);
 const pty = require("@lydell/node-pty");
@@ -17,10 +19,10 @@ const { Terminal } = require("@xterm/headless");
 const home = mkdtempSync("/tmp/pa-host-");
 const agentDir = join(home, "agent");
 mkdirSync(agentDir);
-const model = fileURLToPath(new URL("./fixtures/model.ts", import.meta.url));
+const model = fixture("model.ts");
 const extension = fileURLToPath(new URL("../src/index.ts", import.meta.url));
-const dialog = fileURLToPath(new URL("./fixtures/dialog-extension.mjs", import.meta.url));
-writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ extensions: [model, extension, dialog], defaultProvider: "agents-test", defaultModel: "fake", quietStartup: true }));
+const dialog = fixture("dialog-extension.mjs");
+writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ extensions: [model, extension, dialog], defaultProvider: "agents-test", defaultModel: "fake", quietStartup: true, radiusIntroShown: true }));
 // Pi in the host runs 100 times faster, so its 10 minute idle limit takes 6 seconds.
 const clock = join(home, "clock.mjs");
 writeFileSync(clock, `if (process.env.PI_AGENTS_HOST) {
@@ -40,9 +42,11 @@ Object.assign(process.env, {
 	TERM: "xterm-256color",
 	AGENTS_TEST_RELEASE: join(home, "release"),
 });
+const plainEnv = { ...process.env, NODE_OPTIONS: `--import=${process.env.PI_TEST_NET_GATE}` };
 const { until, PI_PACKAGE } = await import("./pi.mjs");
 const { statePaths } = await import("../src/roots/paths.mjs");
-const { hostSessionFile, listHosts } = await import("../src/host/client.mjs");
+const { attach, hostSessionFile, listHosts, startHost } = await import("../src/host/client.mjs");
+const { FRAME, frame, json, readFrames } = await import("../src/host/frames.mjs");
 const { openStream, request } = await import("../src/roots/transport.mjs");
 const { readSessionId } = await import("../src/roots/guard.mjs");
 const paths = statePaths();
@@ -65,6 +69,30 @@ function terminal(args, env = process.env, cwd = home) {
 	return { child, exited, text, output: () => output };
 }
 
+const waitHost = (match = (entry) => entry.session, label = "host") =>
+	until(async () => (await listHosts(paths)).find(match), label);
+
+async function detach(term) {
+	term.child.write("\x1a");
+	assert.equal((await term.exited).exitCode, 0);
+}
+
+async function stopHosts(hosts) {
+	const targets = hosts ?? await listHosts(paths);
+	for (const host of targets) {
+		try { process.kill(host.pid, "SIGTERM"); } catch (error) { if (error.code !== "ESRCH") throw error; }
+	}
+	const pids = hosts && new Set(hosts.map((entry) => entry.pid));
+	await until(async () => pids ? (await listHosts(paths)).every((entry) => !pids.has(entry.pid)) : (await listHosts(paths)).length === 0, "host exit");
+}
+
+async function selectRow(workbench, pattern) {
+	for (let i = 0; i < 30 && !pattern.test(workbench.text()); i++) {
+		workbench.child.write("\x1b[B");
+		await delay(50);
+	}
+}
+
 after(async () => {
 	for (const host of await listHosts(paths)) process.kill(host.pid, "SIGTERM");
 	try { process.kill((await request(paths.daemon, { action: "status" }, { timeoutMs: 1000 })).pid, "SIGTERM"); }
@@ -74,7 +102,7 @@ after(async () => {
 
 test("Pi keeps running in its host when another terminal takes over or the terminal detaches, and exits once idle and detached", async () => {
 	const opener = terminal([]);
-	const host = await until(async () => (await listHosts(paths)).find((entry) => entry.session), "host");
+	const host = await waitHost();
 	// Opening the Session by its ID takes it over, before it has a file and after.
 	const first = terminal(["--session-id", host.session.id]);
 	assert.equal((await opener.exited).exitCode, 0);
@@ -99,19 +127,17 @@ test("Pi keeps running in its host when another terminal takes over or the termi
 	// The detach key works while a dialog has the keyboard.
 	second.child.write("/ask\r");
 	await until(() => second.text().includes("Proceed?"), "editor dialog");
-	second.child.write("\x1a");
-	assert.equal((await second.exited).exitCode, 0);
+	await detach(second);
 	assert.match(stripVTControlCharacters(second.output()), /Pi keeps running\. To reattach: pd attach \S+/);
 	await until(async () => (await listHosts(paths)).length === 0, "idle exit", 15000);
 });
 
 test("a detached host outlives the idle limit while an extension answers that it is busy", async () => {
 	const opener = terminal([]);
-	const host = await until(async () => (await listHosts(paths)).find((entry) => entry.session), "host");
+	const host = await waitHost();
 	const busy = `${process.env.AGENTS_TEST_RELEASE}-busy`;
 	writeFileSync(busy, "");
-	opener.child.write("\x1a");
-	assert.equal((await opener.exited).exitCode, 0);
+	await detach(opener);
 	await delay(7000);
 	assert.deepEqual((await listHosts(paths)).map((entry) => entry.pid), [host.pid]);
 	rmSync(busy);
@@ -127,12 +153,11 @@ test("an idle owned Agent's extension keeps its detached host alive until its wo
 	writeFileSync(busy, "");
 	t.after(() => rmSync(busy, { force: true }));
 	const opener = terminal([]);
-	const host = await until(async () => (await listHosts(paths)).find((entry) => entry.session), "host");
+	const host = await waitHost();
 	opener.child.write("spawn\r");
 	await until(() => opener.text().includes("answer:"), "root reply");
 	await until(() => readFileSync(hostSessionFile(host), "utf8").includes('"status":"completed"'), "owned Agent reply");
-	opener.child.write("\x1a");
-	assert.equal((await opener.exited).exitCode, 0);
+	await detach(opener);
 	await delay(7000);
 	assert.deepEqual((await listHosts(paths)).map((entry) => entry.pid), [host.pid]);
 	rmSync(busy);
@@ -141,16 +166,12 @@ test("an idle owned Agent's extension keeps its detached host alive until its wo
 
 test("the workbench opens a Session once when Enter is pressed again while it opens", async () => {
 	const opener = terminal(["--name", "twice"]);
-	const host = await until(async () => (await listHosts(paths)).find((entry) => entry.session?.name === "twice"), "host");
-	opener.child.write("\x1a");
-	assert.equal((await opener.exited).exitCode, 0);
+	const host = await waitHost((entry) => entry.session?.name === "twice");
+	await detach(opener);
 	const workbench = terminal(["agents"]);
 	await until(() => workbench.text().includes("twice"), "listed");
 	// Other tests' Sessions may be listed first.
-	for (let i = 0; i < 30 && !/❯ \S+ twice/.test(workbench.text()); i++) {
-		workbench.child.write("\x1b[B");
-		await delay(50);
-	}
+	await selectRow(workbench, /❯ \S+ twice/);
 	workbench.child.write("\r\r");
 	await until(async () => (await listHosts(paths)).find((entry) => entry.pid === host.pid)?.attached, "attached");
 	// A second attach would take the terminal over from the first, which would return to the list.
@@ -160,8 +181,7 @@ test("the workbench opens a Session once when Enter is pressed again while it op
 	await until(() => workbench.text().includes("Pi Agents ·"), "back to the list");
 	workbench.child.write("\x1a");
 	await workbench.exited;
-	process.kill(host.pid, "SIGTERM");
-	await until(async () => !(await listHosts(paths)).some((entry) => entry.pid === host.pid), "host exit");
+	await stopHosts([host]);
 });
 
 test("closing a preview marks its Session seen, and the next Session takes its row", async (t) => {
@@ -169,9 +189,7 @@ test("closing a preview marks its Session seen, and the next Session takes its r
 	const names = ["alpha", "beta", "gamma"];
 	t.after(async () => {
 		workbench.child.kill();
-		const hosts = (await listHosts(paths)).filter((entry) => names.includes(entry.session?.name));
-		for (const host of hosts) process.kill(host.pid, "SIGTERM");
-		await until(async () => !(await listHosts(paths)).some((entry) => hosts.some((host) => host.pid === entry.pid)), "host exit");
+		await stopHosts((await listHosts(paths)).filter((entry) => names.includes(entry.session?.name)));
 	});
 	await until(() => workbench.text().includes("needs attention"), "connected");
 	const ids = {};
@@ -185,10 +203,7 @@ test("closing a preview marks its Session seen, and the next Session takes its r
 	await until(() => names.every((name) => mark(name)?.last && !seen(name)), "unread");
 	const [, , second, third] = await until(() => /Needs attention\n.* (alpha|beta|gamma) .*\n.* (?!\1)(alpha|beta|gamma) .*\n.* (?!\1|\2)(alpha|beta|gamma) /.exec(workbench.text()), "all need attention");
 	const pointer = () => workbench.text().split("\n").findIndex((line) => line.startsWith("❯ "));
-	for (let i = 0; i < 30 && !new RegExp(`❯ \\S+ ${second}`).test(workbench.text()); i++) {
-		workbench.child.write("\x1b[B");
-		await delay(50);
-	}
+	await selectRow(workbench, new RegExp(`❯ \\S+ ${second}`));
 	const row = pointer();
 	workbench.child.write(" ");
 	await until(() => workbench.text().includes(`@${second}`), "preview");
@@ -205,15 +220,13 @@ test("closing a preview marks its Session seen, and the next Session takes its r
 	workbench.child.write(" ");
 	await until(() => seen(second), "seen by the daemon");
 	await until(() => new RegExp(`❯ \\S+ ${third}`).test(workbench.text()) && pointer() === row, "the third Session on the row");
-	workbench.child.write("\x1a");
-	assert.equal((await workbench.exited).exitCode, 0);
+	await detach(workbench);
 });
 
 test("a message given to a running Session reaches Pi only once the terminal is attached", async () => {
 	const opener = terminal([]);
-	const host = await until(async () => (await listHosts(paths)).find((entry) => entry.session), "host");
-	opener.child.write("\x1a");
-	assert.equal((await opener.exited).exitCode, 0);
+	const host = await waitHost();
+	await detach(opener);
 	// The host pauses as the terminal connects, so a message sent then would find no terminal for its dialog.
 	const pause = join(home, "pause.mjs");
 	writeFileSync(pause, `const setRawMode = process.stdin.setRawMode;
@@ -226,20 +239,17 @@ process.stdin.setRawMode = function (mode) {
 };`);
 	const asking = terminal(["--session-id", host.session.id, "/ask"], { ...process.env, NODE_OPTIONS: `${process.env.NODE_OPTIONS} --import=${pause}` });
 	await until(() => asking.text().includes("Proceed?"), "the dialog");
-	asking.child.write("\x1a");
-	assert.equal((await asking.exited).exitCode, 0);
-	process.kill(host.pid, "SIGTERM");
-	await until(async () => (await listHosts(paths)).length === 0, "host exit");
+	await detach(asking);
+	await stopHosts([host]);
 });
 
 test("pd main opens the one main Agent, named main and started in ~, from any directory", async () => {
 	const first = terminal(["main"]);
-	const host = await until(async () => (await listHosts(paths)).find((entry) => entry.session), "host");
+	const host = await waitHost();
 	assert.equal(host.session.cwd, realpathSync(homedir()));
 	assert.equal(host.session.name, "main");
 	assert.equal(JSON.parse(readFileSync(paths.mainSession, "utf8")).main, hostSessionFile(host));
-	first.child.write("\x1a");
-	assert.equal((await first.exited).exitCode, 0);
+	await detach(first);
 	// Opened again, it is the same Session, even before it has a file.
 	const second = terminal(["main"]);
 	await until(() => second.text().includes("main"), "attached");
@@ -248,45 +258,37 @@ test("pd main opens the one main Agent, named main and started in ~, from any di
 	await until(() => second.text().includes("answer:hello"), "answer");
 	// Its prompt carries the main Agent's instructions.
 	assert.match(readFileSync(hostSessionFile(host), "utf8"), /"main_agent":"<main_agent>\\nYou are the user's main Agent\./);
-	second.child.write("\x1a");
-	assert.equal((await second.exited).exitCode, 0);
-	process.kill(host.pid, "SIGTERM");
-	await until(async () => (await listHosts(paths)).length === 0, "host exit");
+	await detach(second);
+	await stopHosts([host]);
 	// Once it stopped, it continues from its file.
 	const third = terminal(["main"]);
 	await until(() => third.text().includes("answer:hello"), "continued");
-	const continued = await until(async () => (await listHosts(paths)).find((entry) => entry.session), "continued host");
+	const continued = await waitHost(undefined, "continued host");
 	assert.deepEqual([continued.session.id, continued.session.name], [host.session.id, "main"]);
-	third.child.write("\x1a");
-	assert.equal((await third.exited).exitCode, 0);
-	process.kill(continued.pid, "SIGTERM");
-	await until(async () => (await listHosts(paths)).length === 0, "host exit");
+	await detach(third);
+	await stopHosts([continued]);
 });
 
 test("pd main --name opens the main Agent of that entry", async () => {
 	const file = JSON.parse(readFileSync(paths.mainSession, "utf8")).main;
 	const first = terminal(["main"]);
-	const main = await until(async () => (await listHosts(paths)).find((entry) => entry.session), "host");
+	const main = await waitHost();
 	assert.equal(hostSessionFile(main), file);
-	first.child.write("\x1a");
-	assert.equal((await first.exited).exitCode, 0);
+	await detach(first);
 	// Another entry starts another main Agent, named after it and started in the current directory.
 	const project = mkdtempSync(join(home, "project-"));
 	const second = terminal(["main", "--name", "work"], process.env, project);
-	const work = await until(async () => (await listHosts(paths)).find((entry) => entry.session && entry.pid !== main.pid), "work host");
+	const work = await waitHost((entry) => entry.session && entry.pid !== main.pid, "work host");
 	assert.notEqual(work.session.id, main.session.id);
 	assert.deepEqual([work.session.name, work.session.cwd], ["work", realpathSync(project)]);
 	assert.deepEqual(JSON.parse(readFileSync(paths.mainSession, "utf8")), { main: file, work: hostSessionFile(work) });
-	second.child.write("\x1a");
-	assert.equal((await second.exited).exitCode, 0);
+	await detach(second);
 	// Opened again by its entry, it is the same Session.
 	const third = terminal(["main", "--name", "work"]);
 	await until(() => third.text().includes("work"), "attached");
 	assert.deepEqual((await listHosts(paths)).map((entry) => entry.session.id).sort(), [main.session.id, work.session.id].sort());
-	third.child.write("\x1a");
-	assert.equal((await third.exited).exitCode, 0);
-	for (const host of [main, work]) process.kill(host.pid, "SIGTERM");
-	await until(async () => (await listHosts(paths)).length === 0, "host exit");
+	await detach(third);
+	await stopHosts([main, work]);
 });
 
 test("pd main --id prints the main Agent's Session ID, and --new starts the next main Agent of the entry", async () => {
@@ -312,8 +314,7 @@ test("pd main --id prints the main Agent's Session ID, and --new starts the next
 	assert.deepEqual(await run(["main", "--id"]), { code: 0, stdout: `${next.session.id}\n`, stderr: "" });
 	assert.deepEqual(await run(["main", "-p", "again"]), { code: 0, stdout: "answer:again\n", stderr: "" });
 	assert.match(readFileSync(hostSessionFile(next), "utf8"), /answer:again/);
-	for (const entry of [host, next]) process.kill(entry.pid, "SIGTERM");
-	await until(async () => (await listHosts(paths)).length === 0, "host exit");
+	await stopHosts([host, next]);
 });
 
 test("pd groups arguments as Pi reads them, so an option's value is never taken for an option", async () => {
@@ -325,16 +326,13 @@ test("pd groups arguments as Pi reads them, so an option's value is never taken 
 });
 
 test("a terminal attaching to a background host gets Pi's startup queries and status, even when split across chunks", async () => {
-	const { startHost } = await import("../src/host/client.mjs");
-	const { FRAME, frame, readFrames } = await import("../src/host/frames.mjs");
-	const net = await import("node:net");
 	const script = join(home, "split.mjs");
 	writeFileSync(script, `for (const text of ${JSON.stringify(["\x1b[?", "u\x1b]7501;state=working\x1b\\", "\x1b]7501;state=", "clear\x1b\\\x1b]7501;state=bl", "ocked\x1b\\"])}) {
 		process.stdout.write(text);
 		await new Promise((resolve) => setTimeout(resolve, 100));
 	}
 	setInterval(() => {}, 1000);`);
-	const socket = await startHost(paths, { pi: process.execPath, args: [script], cwd: home, env: { ...process.env, NODE_OPTIONS: `--import=${process.env.PI_TEST_NET_GATE}` } });
+	const socket = await startHost(paths, { pi: process.execPath, args: [script], cwd: home, env: plainEnv });
 	await delay(800);
 	const connection = net.connect(socket);
 	let output = "";
@@ -369,6 +367,7 @@ function rpc(args) {
 	let id = 0;
 	return {
 		records,
+		write: (line) => child.stdin.write(line),
 		find: (check, label) => until(() => records.find(check), label),
 		async call(command) {
 			const request = { id: `r${++id}`, ...command };
@@ -401,10 +400,8 @@ test("-p and --mode json run on the Session in a host, beside the attached termi
 	assert.ok(answered(records, "answer:again"));
 	await until(() => screen.text().includes("answer:again"), "the terminal shows the prompt");
 
-	screen.child.write("\x1a");
-	assert.equal((await screen.exited).exitCode, 0);
-	process.kill(host.pid, "SIGTERM");
-	await until(async () => (await listHosts(paths)).length === 0, "host exit");
+	await detach(screen);
+	await stopHosts([host]);
 });
 
 test("-c finds the Session running in a host when the project keeps Sessions in a relative directory", async () => {
@@ -415,36 +412,26 @@ test("-c finds the Session running in a host when the project keeps Sessions in 
 	const host = (await listHosts(paths)).find((entry) => entry.session);
 	assert.deepEqual(await run(["-p", "-c", "again"], "", project), { code: 0, stdout: "answer:again\n", stderr: "" });
 	assert.deepEqual((await listHosts(paths)).map((entry) => entry.pid), [host.pid]);
-	process.kill(host.pid, "SIGTERM");
-	await until(async () => (await listHosts(paths)).length === 0, "host exit");
+	await stopHosts([host]);
 });
 
 test("--mode rpc --session joins a Session a Pi outside a host holds, or reports it occupied, without starting a host", async () => {
 	assert.equal((await run(["-p", "hello"])).code, 0);
 	const [host] = await listHosts(paths);
 	const sessionFile = hostSessionFile(host);
-	process.kill(host.pid, "SIGTERM");
-	await until(async () => (await listHosts(paths)).length === 0, "host exit");
+	await stopHosts([host]);
 
 	const plain = spawn(process.execPath, [join(PI_PACKAGE, "dist/bundle/cli.js"), "--mode", "rpc", "--session", sessionFile], { cwd: home, env: process.env, stdio: ["pipe", "ignore", "ignore"] });
-	await until(async () => {
-		try { return (await request(paths.session(host.session.id), { action: "status" }, { timeoutMs: 1000 })).ready; }
-		catch (error) { if (!["ENOENT", "ECONNREFUSED"].includes(error.code)) throw error; }
-	}, "plain Pi");
+	await until(async () => (await sessionStatus(paths.session(host.session.id)))?.ready, "plain Pi");
 	const joined = rpc(["--session", sessionFile]);
 	assert.equal((await joined.call({ type: "get_state" })).data.sessionId, host.session.id);
 	assert.equal(await joined.end(), 0);
 	assert.deepEqual(await listHosts(paths), []);
-	plain.kill("SIGTERM");
-	await new Promise((resolve) => plain.once("exit", resolve));
+	await killAndWait(plain, "SIGTERM");
 
-	const locks = fileURLToPath(new URL("../src/roots/locks.mjs", import.meta.url));
-	const holder = spawn(process.execPath, ["--input-type=module", "-e",
-		`const { reserve } = await import(${JSON.stringify(locks)}); reserve(${JSON.stringify(paths.locks)}, ${JSON.stringify(sessionFile)}, ${JSON.stringify(host.session.id)}); console.log("held"); setInterval(() => {}, 1000);`,
-	], { env: { ...process.env, NODE_OPTIONS: `--import=${process.env.PI_TEST_NET_GATE}` }, stdio: ["ignore", "pipe", "inherit"] });
-	await new Promise((resolve) => holder.stdout.once("data", resolve));
+	const holder = await spawnLockHolder(paths.locks, sessionFile, host.session.id, { env: plainEnv });
 	const occupied = await run(["--mode", "rpc", "--session", sessionFile]);
-	holder.kill("SIGKILL");
+	await killAndWait(holder);
 	assert.equal(occupied.code, 1);
 	assert.match(occupied.stderr, new RegExp(`Session ${host.session.id} is in use`));
 	assert.deepEqual(await listHosts(paths), []);
@@ -573,8 +560,7 @@ test("-p and --mode json run their own turns once the Session is idle, and a sig
 	assert.match(failed.output(), /answer:mine/);
 	assert.match(failed.output(), /program failure/);
 	assert.equal(await other.end(), 0);
-	for (const host of await listHosts(paths)) process.kill(host.pid, "SIGTERM");
-	await until(async () => (await listHosts(paths)).length === 0, "host exit");
+	await stopHosts();
 });
 
 test("RPC clients share a Session, dialogs wait only for an attached terminal, and fork moves only its caller", async () => {
@@ -642,21 +628,16 @@ test("dialogs follow the terminal attached to a host an RPC client started, afte
 	await client.find(notified("edited:undefined"), "dialog cancelled on detach");
 	await asking;
 	assert.equal(await client.end(), 0);
-	for (const host of await listHosts(paths)) process.kill(host.pid, "SIGTERM");
-	await until(async () => (await listHosts(paths)).length === 0, "host exit");
+	await stopHosts();
 });
 
 test("host redraw timer preserves newer resize and post-exit resize keeps FRAME.exited", async () => {
-	const { startHost } = await import("../src/host/client.mjs");
-	const { FRAME, frame, json, readFrames } = await import("../src/host/frames.mjs");
-	const net = await import("node:net");
-
 	// 1. A resize arriving during the 100ms attach redraw window is not overwritten by the old attach size.
 	const resizeScript = join(home, "resize.mjs");
 	writeFileSync(resizeScript, `process.stdout.on("resize", () => process.stdout.write(\`SIZE:\${process.stdout.columns}x\${process.stdout.rows}\\n\`));
 	process.stdout.write("READY\\n");
 	setInterval(() => {}, 1000);`);
-	const resizeSocket = await startHost(paths, { pi: process.execPath, args: [resizeScript], cwd: home, cols: 80, rows: 24, env: { ...process.env, NODE_OPTIONS: `--import=${process.env.PI_TEST_NET_GATE}` } });
+	const resizeSocket = await startHost(paths, { pi: process.execPath, args: [resizeScript], cwd: home, cols: 80, rows: 24, env: plainEnv });
 	await delay(150);
 	const c1 = net.connect(resizeSocket);
 	let out = "";
@@ -673,7 +654,7 @@ test("host redraw timer preserves newer resize and post-exit resize keeps FRAME.
 	// 2. A FRAME.resize arriving within 100ms after child exit does not crash the host or lose FRAME.exited.
 	const exitScript = join(home, "exit-soon.mjs");
 	writeFileSync(exitScript, `setTimeout(() => process.exit(7), 50);`);
-	const exitSocket = await startHost(paths, { pi: process.execPath, args: [exitScript], cwd: home, cols: 80, rows: 24, env: { ...process.env, NODE_OPTIONS: `--import=${process.env.PI_TEST_NET_GATE}` }, waitForTerminal: true });
+	const exitSocket = await startHost(paths, { pi: process.execPath, args: [exitScript], cwd: home, cols: 80, rows: 24, env: plainEnv, waitForTerminal: true });
 	const c2 = net.connect(exitSocket);
 	let exited;
 	const closed = new Promise((resolve) => c2.on("close", resolve));
@@ -686,10 +667,7 @@ test("host redraw timer preserves newer resize and post-exit resize keeps FRAME.
 });
 
 test("attach handles split ALT_SCREEN and Kitty detach sequences across chunks", async () => {
-	const { attach } = await import("../src/host/client.mjs");
-	const { FRAME, frame, readFrames } = await import("../src/host/frames.mjs");
 	const { EventEmitter } = await import("node:events");
-	const net = await import("node:net");
 	const socketPath = join(home, "mock-host.sock");
 	let detached = false;
 	const received = [];
@@ -734,35 +712,19 @@ test("attach handles split ALT_SCREEN and Kitty detach sequences across chunks",
 });
 
 test("RPC client returns errors for JSON null and switch_session without sessionPath", async () => {
-	const client = rpc([]);
-	assert.equal((await client.call({ type: "get_state" })).success, true);
-	// Send JSON null directly.
-	const child = spawn(process.execPath, [fileURLToPath(new URL("../bin/pd.mjs", import.meta.url)), "--mode", "rpc"], { cwd: home, env: process.env, stdio: ["pipe", "pipe", "pipe"] });
-	const responses = [];
-	let buf = "";
-	child.stdout.on("data", (chunk) => {
-		buf += chunk;
-		for (let at; (at = buf.indexOf("\n")) >= 0; buf = buf.slice(at + 1)) responses.push(JSON.parse(buf.slice(0, at)));
-	});
-	child.stdin.write("null\n");
-	child.stdin.write(`${JSON.stringify({ id: "bad-switch", type: "switch_session" })}\n`);
-	child.stdin.write(`${JSON.stringify({ id: "ok", type: "get_state" })}\n`);
-	await until(() => responses.some((r) => r.type === "response" && r.id === "ok"), "ok response");
-	assert.equal(responses.find((r) => r.type === "response" && r.command === "parse")?.success, false);
-	assert.equal(responses.find((r) => r.type === "response" && r.id === "bad-switch")?.success, false);
-	assert.equal(responses.find((r) => r.type === "response" && r.id === "ok")?.success, true);
-	child.stdin.end();
-	assert.equal(await new Promise((resolve) => child.on("exit", resolve)), 0);
-	assert.equal(await client.end(), 0);
-	for (const host of await listHosts(paths)) process.kill(host.pid, "SIGTERM");
-	await until(async () => (await listHosts(paths)).length === 0, "host exit");
+	const rpcClient = rpc([]);
+	rpcClient.write("null\n");
+	rpcClient.write(`${JSON.stringify({ id: "bad-switch", type: "switch_session" })}\n`);
+	assert.equal((await rpcClient.call({ type: "get_state" })).success, true);
+	assert.equal(rpcClient.records.find((r) => r.type === "response" && r.command === "parse")?.success, false);
+	assert.equal(rpcClient.records.find((r) => r.type === "response" && r.id === "bad-switch")?.success, false);
+	assert.equal(await rpcClient.end(), 0);
+	await stopHosts();
 });
 
 test("hostExtension onChange invokes remaining listeners when one unsubscribes", async () => {
-	const { FRAME, frame } = await import("../src/host/frames.mjs");
 	const { registerHooks } = await import("node:module");
 	const { pathToFileURL } = await import("node:url");
-	const net = await import("node:net");
 	const hooks = registerHooks({
 		resolve(specifier, context, nextResolve) {
 			if (specifier === "@earendil-works/pi-coding-agent") return { url: pathToFileURL(join(PI_PACKAGE, "dist/index.js")).href, shortCircuit: true };

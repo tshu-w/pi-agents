@@ -3,12 +3,13 @@ import assert from 'node:assert/strict';
 import net from 'node:net';
 import { once } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { listen, openStream, request } from '../src/roots/transport.mjs';
 import { sendViaDaemon } from '../src/daemon/client.mjs';
 import { createRouter } from '../src/daemon/router.mjs';
+import { moduleUrl, runNode, tempDir } from './helpers.mjs';
 
 const message = { id: 'retirement-message', sender: { id: 'sender' }, recipient: 'recipient', body: 'hello' };
 
@@ -68,7 +69,7 @@ test('retirement drains incomplete requests and ACKs but closes long-lived strea
   await once(socket, 'close');
   let closed;
   for (let i = 0; i < 100 && !closed; i++) {
-    await new Promise(resolve => setTimeout(resolve, 5));
+    await delay(5);
     closed = server.closeIfDrained();
   }
   assert.ok(closed, 'long-lived streams do not block retirement');
@@ -77,12 +78,11 @@ test('retirement drains incomplete requests and ACKs but closes long-lived strea
 });
 
 test('a missing host runtime fails immediately with HOST_START_FAILED', async t => {
-  const directory = await mkdtemp('/tmp/pa-retire-');
-  t.after(() => rm(directory, { recursive: true, force: true }));
+  const directory = await tempDir(t, '/tmp/pa-retire-');
   const script = `
     import assert from 'node:assert/strict';
-    import { startHost } from '${new URL('../src/host/client.mjs', import.meta.url).href}';
-    import { statePaths } from '${new URL('../src/roots/paths.mjs', import.meta.url).href}';
+    import { startHost } from '${moduleUrl('../src/host/client.mjs')}';
+    import { statePaths } from '${moduleUrl('../src/roots/paths.mjs')}';
     const executable = process.execPath;
     process.env.PATH = '';
     Object.defineProperty(process, 'execPath', { value: ${JSON.stringify(join(directory, 'missing-node'))} });
@@ -90,24 +90,17 @@ test('a missing host runtime fails immediately with HOST_START_FAILED', async t 
       pi: executable, args: [], cwd: ${JSON.stringify(directory)},
     }), { code: 'HOST_START_FAILED' });
   `;
-  const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
+  const { code, signal, output } = await runNode(['--input-type=module', '-e', script], {
     env: { ...process.env, PI_AGENTS_STATE_DIR: join(directory, 'state') },
-    stdio: ['ignore', 'pipe', 'pipe'],
     timeout: 5000,
   });
-  let output = '';
-  child.stdout.on('data', chunk => { output += chunk; });
-  child.stderr.on('data', chunk => { output += chunk; });
-  const [code, signal] = await once(child, 'exit');
   assert.equal(signal, null, 'spawn failure must not wait for the host readiness timeout');
   assert.equal(code, 0, output);
 });
 
 for (const busy of [false, true]) {
   test(`missing runtime retires the daemon ${busy ? 'after pending delivery and ACK connections' : 'on its timer'} and the next send restarts it`, async t => {
-    const directory = await mkdtemp('/tmp/pa-retire-');
-    t.after(() => rm(directory, { recursive: true, force: true }));
-    const url = relative => new URL(relative, import.meta.url).href;
+    const directory = await tempDir(t, '/tmp/pa-retire-');
     const fake = join(directory, 'old-node');
     await writeFile(fake, '', { mode: 0o700 });
     await writeFile(join(directory, 'runtime.mjs'), `
@@ -123,9 +116,9 @@ for (const busy of [false, true]) {
       import { rm } from 'node:fs/promises';
       import { spawn } from 'node:child_process';
       import { setTimeout as delay } from 'node:timers/promises';
-      import { statePaths, prepareDirectory } from '${url('../src/roots/paths.mjs')}';
-      import { listen, request } from '${url('../src/roots/transport.mjs')}';
-      import { sendViaDaemon } from '${url('../src/daemon/client.mjs')}';
+      import { statePaths, prepareDirectory } from '${moduleUrl('../src/roots/paths.mjs')}';
+      import { listen, request } from '${moduleUrl('../src/roots/transport.mjs')}';
+      import { sendViaDaemon } from '${moduleUrl('../src/daemon/client.mjs')}';
       const paths = statePaths();
       const message = ${JSON.stringify(message)};
       const options = { sessionDir: ${JSON.stringify(directory)}, timeoutMs: 5000 };
@@ -194,14 +187,9 @@ for (const busy of [false, true]) {
         await waitFor(() => !existsSync(paths.daemon));
       }
     `);
-    const child = spawn(process.execPath, [join(directory, 'runner.mjs')], {
+    const { code, output } = await runNode([join(directory, 'runner.mjs')], {
       env: { ...process.env, PI_AGENTS_STATE_DIR: join(directory, 'state') },
-      stdio: ['ignore', 'pipe', 'pipe'],
     });
-    let output = '';
-    child.stdout.on('data', chunk => { output += chunk; });
-    child.stderr.on('data', chunk => { output += chunk; });
-    const [code] = await once(child, 'exit');
     assert.equal(code, 0, output);
   });
 }

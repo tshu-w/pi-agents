@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { stripVTControlCharacters } from "node:util";
 
 // Session locks and sockets of the tests stay out of the user's state directory.
 // Socket paths must stay short, so the directory lives under /tmp.
@@ -69,4 +70,51 @@ export async function createSession({ cwd, route, extensions, extensionFactories
 	await resourceLoader.reload();
 	const { session } = await pi.createAgentSession({ cwd, agentDir, settingsManager, resourceLoader, modelRuntime, model: faux.getModel(), ...options });
 	return session;
+}
+
+export async function closeSession(session) {
+	await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+	session.dispose();
+}
+
+export const execTool = (session, name, args, { id = name, signal = new AbortController().signal } = {}) =>
+	session.getToolDefinition(name).execute(id, args, signal, undefined, session.extensionRunner.createToolContext(id, signal));
+
+export const plainTheme = { fg: (_color, text) => text, bg: (_color, text) => text, bold: (text) => text };
+
+const noop = () => {};
+export const noopUiContext = (overrides = {}) => ({
+	notify: noop, setStatus: noop, setWidget: noop, setFooter: noop, setTitle: noop, setWorkingMessage: noop,
+	select: noop, confirm: noop, input: noop, editor: noop, custom: noop, onTerminalInput: () => noop, ...overrides,
+});
+
+const BUILTINS = { codemode: "createCodemodeExtension", tool_search: "createToolSearchExtension", mcp: "createMcpExtension" };
+export const builtinExtensions = (...names) => names.map((name) => ({ name, builtin: true, factory: pi[BUILTINS[name]]() }));
+
+export const runtimeNode = (session) =>
+	globalThis[Symbol.for("pi-agents:runtime")].nodes.get(session.sessionManager.getSessionId());
+
+export function renderNotice(session, message, options = {}) {
+	pi.initTheme("dark");
+	const component = session.extensionRunner.getMessageRenderer("pi-agents")(message, { expanded: false, outputPad: 1, ...options }, plainTheme);
+	return component && stripVTControlCharacters(component.render(10000).map((line) => line.trimEnd()).join("\n"));
+}
+
+export const openTasks = (session, custom) => {
+	const runner = session.extensionRunner;
+	return runner.getCommand("tasks").handler("", { ...runner.createCommandContext(), ui: { notify: noop, custom } });
+};
+
+export async function openTasksViewer(session, targetId, inspect, { rows = 60, columns = 100 } = {}) {
+	pi.initTheme();
+	const { theme } = await import(join(PI_PACKAGE, "dist/modes/interactive/theme/theme.js"));
+	let selected = false;
+	let result;
+	await openTasks(session, async (factory) => {
+		if (!selected) return (selected = true, targetId);
+		const viewer = factory({ terminal: { rows, columns }, requestRender: noop }, theme, { matches: () => false, getKeys: () => [] }, noop);
+		try { result = await inspect(viewer); }
+		finally { viewer.dispose(); }
+	});
+	return result;
 }

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import net from 'node:net';
 import { once } from 'node:events';
 import { chmod, mkdtemp, rm, mkdir, symlink, writeFile } from 'node:fs/promises';
-import { execFile, spawn } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -11,6 +11,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { listen, request } from '../src/roots/transport.mjs';
 import { sendViaDaemon } from '../src/daemon/client.mjs';
 import { createRouter } from '../src/daemon/router.mjs';
+import { moduleUrl, runNode, sessionHeader, tempDir } from './helpers.mjs';
 
 const message = { id: 'idle-message', sender: { id: 'sender' }, recipient: 'recipient', body: 'hello' };
 
@@ -145,21 +146,17 @@ test('client retries a disconnected status but never replays uncertain delivery'
 });
 
 test('the daemon starts Pi after its npm bin link is retargeted to a wrapper', async t => {
-  const directory = await mkdtemp('/tmp/pa-launch-');
-  t.after(() => rm(directory, { recursive: true, force: true }));
-  const url = relative => new URL(relative, import.meta.url).href;
+  const directory = await tempDir(t, '/tmp/pa-launch-');
   const sessions = join(directory, 'sessions');
   const cli = join(directory, 'cli.mjs');
   const link = join(directory, 'pi');
   const wrapper = join(directory, 'wrapper');
   await mkdir(join(sessions, 'root'), { recursive: true });
-  await writeFile(join(sessions, 'root', 'recipient.jsonl'), JSON.stringify({
-    type: 'session', version: 3, id: 'recipient', cwd: directory, timestamp: new Date().toISOString(),
-  }) + '\n');
+  await writeFile(join(sessions, 'root', 'recipient.jsonl'), sessionHeader('recipient', directory));
   await writeFile(join(directory, 'package.json'), JSON.stringify({ name: '@earendil-works/pi-coding-agent' }));
   await writeFile(cli, `
-    import { statePaths } from '${url('../src/roots/paths.mjs')}';
-    import { listen } from '${url('../src/roots/transport.mjs')}';
+    import { statePaths } from '${moduleUrl('../src/roots/paths.mjs')}';
+    import { listen } from '${moduleUrl('../src/roots/transport.mjs')}';
     await listen(statePaths().session('recipient'), {
       status: () => ({ id: 'recipient', cwd: ${JSON.stringify(directory)}, ready: true }),
       accept: message => ({ accepted: true, messageId: message.id }),
@@ -170,11 +167,11 @@ test('the daemon starts Pi after its npm bin link is retargeted to a wrapper', a
   await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
     import assert from 'node:assert/strict';
     import { symlink, unlink } from 'node:fs/promises';
-    import { statePaths } from '${url('../src/roots/paths.mjs')}';
-    import { request } from '${url('../src/roots/transport.mjs')}';
-    import { listHosts } from '${url('../src/host/client.mjs')}';
-    import { sendViaDaemon } from '${url('../src/daemon/client.mjs')}';
-    import { piLaunch } from '${url('../src/pi.mjs')}';
+    import { statePaths } from '${moduleUrl('../src/roots/paths.mjs')}';
+    import { request } from '${moduleUrl('../src/roots/transport.mjs')}';
+    import { listHosts } from '${moduleUrl('../src/host/client.mjs')}';
+    import { sendViaDaemon } from '${moduleUrl('../src/daemon/client.mjs')}';
+    import { piLaunch } from '${moduleUrl('../src/pi.mjs')}';
     const paths = statePaths();
     const launch = { ...piLaunch(${JSON.stringify(cli)}, []), env: process.env };
     await unlink(${JSON.stringify(link)});
@@ -190,13 +187,9 @@ test('the daemon starts Pi after its npm bin link is retargeted to a wrapper', a
 });
 
 test('the daemon starts an offline recipient in a host, exits idle and restarts on demand', async t => {
-  const directory = await mkdtemp('/tmp/pa-idle-');
-  t.after(() => rm(directory, { recursive: true, force: true }));
-  const url = relative => new URL(relative, import.meta.url).href;
+  const directory = await tempDir(t, '/tmp/pa-idle-');
   await mkdir(join(directory, 'sessions', 'root'), { recursive: true });
-  await writeFile(join(directory, 'sessions', 'root', 'recipient.jsonl'), JSON.stringify({
-    type: 'session', version: 3, id: 'recipient', cwd: directory, timestamp: new Date().toISOString(),
-  }) + '\n');
+  await writeFile(join(directory, 'sessions', 'root', 'recipient.jsonl'), sessionHeader('recipient', directory));
   // Accelerate only the isolated subprocess clock, with no production option.
   await writeFile(join(directory, 'clock.mjs'), `
     const now = Date.now;
@@ -205,8 +198,8 @@ test('the daemon starts an offline recipient in a host, exits idle and restarts 
     globalThis.setInterval = (fn, ms, ...args) => interval(fn, ms / 100, ...args);
   `);
   await writeFile(join(directory, 'recipient.mjs'), `
-    import { statePaths } from '${url('../src/roots/paths.mjs')}';
-    import { listen } from '${url('../src/roots/transport.mjs')}';
+    import { statePaths } from '${moduleUrl('../src/roots/paths.mjs')}';
+    import { listen } from '${moduleUrl('../src/roots/transport.mjs')}';
     const server = await listen(statePaths().session('recipient'), {
       status: () => ({ id: 'recipient', cwd: ${JSON.stringify(directory)}, ready: true }),
       accept: message => ({ accepted: true, messageId: message.id }),
@@ -219,11 +212,10 @@ test('the daemon starts an offline recipient in a host, exits idle and restarts 
     import assert from 'node:assert/strict';
     import { existsSync } from 'node:fs';
     import { setTimeout as delay } from 'node:timers/promises';
-    import { statePaths } from '${url('../src/roots/paths.mjs')}';
-    import { listen, request } from '${url('../src/roots/transport.mjs')}';
-    import { prepareDirectory } from '${url('../src/roots/paths.mjs')}';
-    import { acquireLock } from '${url('../src/roots/locks.mjs')}';
-    import { sendViaDaemon } from '${url('../src/daemon/client.mjs')}';
+    import { statePaths, prepareDirectory } from '${moduleUrl('../src/roots/paths.mjs')}';
+    import { listen, request } from '${moduleUrl('../src/roots/transport.mjs')}';
+    import { acquireLock } from '${moduleUrl('../src/roots/locks.mjs')}';
+    import { sendViaDaemon } from '${moduleUrl('../src/daemon/client.mjs')}';
     const paths = statePaths();
     const options = {
       sessionDir: ${JSON.stringify(join(directory, 'sessions'))},
@@ -263,27 +255,18 @@ test('the daemon starts an offline recipient in a host, exits idle and restarts 
       await delay(100);
     }
   `);
-  const child = spawn(process.execPath, [join(directory, 'runner.mjs')], {
+  const { code, output } = await runNode([join(directory, 'runner.mjs')], {
     env: { ...process.env, PI_AGENTS_STATE_DIR: join(directory, 'state'), NODE_OPTIONS: `--import=${process.env.PI_TEST_NET_GATE} --import=${join(directory, 'clock.mjs')}` },
-    stdio: ['ignore', 'pipe', 'pipe'],
   });
-  let output = '';
-  child.stdout.on('data', chunk => { output += chunk; });
-  child.stderr.on('data', chunk => { output += chunk; });
-  const [code] = await once(child, 'exit');
   assert.equal(code, 0, output);
 });
 
 test('the daemon waits for another Pi holding an offline recipient\'s Session instead of failing', async t => {
-  const directory = await mkdtemp('/tmp/pa-idle-');
-  t.after(() => rm(directory, { recursive: true, force: true }));
-  const url = relative => new URL(relative, import.meta.url).href;
+  const directory = await tempDir(t, '/tmp/pa-idle-');
   const sessionFile = join(directory, 'sessions', 'root', 'recipient.jsonl');
   const started = join(directory, 'started');
   await mkdir(join(directory, 'sessions', 'root'), { recursive: true });
-  await writeFile(sessionFile, JSON.stringify({
-    type: 'session', version: 3, id: 'recipient', cwd: directory, timestamp: new Date().toISOString(),
-  }) + '\n');
+  await writeFile(sessionFile, sessionHeader('recipient', directory));
   const recipient = (marker = '') => `
     const server = await listen(statePaths().session('recipient'), {
       status: () => ({ id: 'recipient', cwd: ${JSON.stringify(directory)}, ready: true }),
@@ -291,8 +274,8 @@ test('the daemon waits for another Pi holding an offline recipient\'s Session in
     });`;
   await writeFile(join(directory, 'recipient.mjs'), `
     import { writeFileSync } from 'node:fs';
-    import { statePaths } from '${url('../src/roots/paths.mjs')}';
-    import { listen } from '${url('../src/roots/transport.mjs')}';
+    import { statePaths } from '${moduleUrl('../src/roots/paths.mjs')}';
+    import { listen } from '${moduleUrl('../src/roots/transport.mjs')}';
     writeFileSync(${JSON.stringify(started)}, '');
     ${recipient()}
     process.once('SIGTERM', async () => { await server.close(); process.exit(0); });
@@ -300,11 +283,11 @@ test('the daemon waits for another Pi holding an offline recipient\'s Session in
   await writeFile(join(directory, 'runner.mjs'), `
     import assert from 'node:assert/strict';
     import { existsSync } from 'node:fs';
-    import { statePaths } from '${url('../src/roots/paths.mjs')}';
-    import { listen, request } from '${url('../src/roots/transport.mjs')}';
-    import { reserve } from '${url('../src/roots/locks.mjs')}';
-    import { sendViaDaemon } from '${url('../src/daemon/client.mjs')}';
-    import { listHosts, startHost } from '${url('../src/host/client.mjs')}';
+    import { statePaths } from '${moduleUrl('../src/roots/paths.mjs')}';
+    import { listen, request } from '${moduleUrl('../src/roots/transport.mjs')}';
+    import { reserve } from '${moduleUrl('../src/roots/locks.mjs')}';
+    import { sendViaDaemon } from '${moduleUrl('../src/daemon/client.mjs')}';
+    import { listHosts, startHost } from '${moduleUrl('../src/host/client.mjs')}';
     const paths = statePaths();
     const options = {
       sessionDir: ${JSON.stringify(join(directory, 'sessions'))},
@@ -333,14 +316,9 @@ test('the daemon waits for another Pi holding an offline recipient\'s Session in
       lock.release();
     }
   `);
-  const child = spawn(process.execPath, [join(directory, 'runner.mjs')], {
+  const { code, output } = await runNode([join(directory, 'runner.mjs')], {
     env: { ...process.env, PI_AGENTS_STATE_DIR: join(directory, 'state') },
-    stdio: ['ignore', 'pipe', 'pipe'],
   });
-  let output = '';
-  child.stdout.on('data', chunk => { output += chunk; });
-  child.stderr.on('data', chunk => { output += chunk; });
-  const [code] = await once(child, 'exit');
   assert.equal(code, 0, output);
 });
 

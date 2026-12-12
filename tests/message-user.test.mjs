@@ -1,14 +1,12 @@
 import "./isolated.mjs";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { isolatedAgentDir } from "./helpers.mjs";
 
-const agentDir = mkdtempSync(join(tmpdir(), "pi-agents-home-"));
-process.env.PI_CODING_AGENT_DIR = agentDir;
-process.on("exit", () => rmSync(agentDir, { recursive: true, force: true }));
-const { pi, ai, EXTENSION, createSession, notification, textOf } = await import("./pi.mjs");
+const agentDir = isolatedAgentDir();
+const { pi, ai, EXTENSION, createSession, closeSession, execTool, notification, textOf } = await import("./pi.mjs");
 const { turnNote } = await import("../src/main-agent.ts");
 const { statePaths } = await import("../src/roots/paths.mjs");
 
@@ -34,7 +32,6 @@ async function start({ messageUser, main, excludeTools }) {
 }
 
 test("with messageUser, the main Agent alone has message_user, whose result carries what it said as toUser", async () => {
-	const close = async (session) => { await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" }); session.dispose(); };
 	const session = await start({ messageUser: true, main: true });
 	assert.ok(session.getActiveToolNames().includes("message_user"));
 	await session.prompt("hello");
@@ -43,11 +40,11 @@ test("with messageUser, the main Agent alone has message_user, whose result carr
 	const definition = session.getToolDefinition("message_user");
 	assert.equal(definition.description, "Send the user a message, only when the user needs to hear from you. The rest of your output is a record of your work, not a message to the user.");
 	assert.equal(definition.parameters.properties.text.description, "What to say to the user");
-	await close(session);
+	await closeSession(session);
 	for (const options of [{ messageUser: true, main: false }, { messageUser: false, main: true }, { messageUser: true, main: true, excludeTools: ["message_user"] }]) {
 		const other = await start(options);
 		assert.ok(!other.getActiveToolNames().includes("message_user"), JSON.stringify(options));
-		await close(other);
+		await closeSession(other);
 	}
 });
 
@@ -61,8 +58,7 @@ test("a main Agent keeps message_user after a reload turns it on and a move in t
 	const before = session.sessionManager.getEntries().find((entry) => entry.type === "message" && entry.message.role === "assistant");
 	await session.navigateTree(before.id, { summarize: false });
 	assert.ok(session.getActiveToolNames().includes("message_user"));
-	await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
-	session.dispose();
+	await closeSession(session);
 });
 
 test("an input no user wrote that wakes a main Agent with message_user says when the user last wrote and what it sent them since", async () => {
@@ -81,8 +77,7 @@ test("an input no user wrote that wakes a main Agent with message_user says when
 	for (const messageUser of [true, false]) {
 		const session = await start({ messageUser, main: true });
 		await session.prompt("hello");
-		const signal = new AbortController().signal;
-		await session.getToolDefinition("agent").execute("spawn", { action: "spawn", name: "worker", message: "work" }, signal, undefined, session.extensionRunner.createToolContext("spawn", signal));
+		await execTool(session, "agent", { action: "spawn", name: "worker", message: "work" }, { id: "spawn" });
 		const notified = await notification(session, /^<agent-result name="worker"/);
 		const text = textOf(notified.content);
 		// The note is listed as such, for clients to leave out.
@@ -91,8 +86,7 @@ test("an input no user wrote that wakes a main Agent with message_user says when
 		assert.ok(childContexts.length && childContexts.every((context) => !context.includes('"name":"message_user"')));
 		if (messageUser) assert.match(text, /<\/agent-result>\n\n\[User last wrote at \d{4}-\d\d-\d\d \d\d:\d\d\. You have sent the user 1 message since then\.\]$/);
 		else assert.match(text, /<\/agent-result>$/);
-		await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
-		session.dispose();
+		await closeSession(session);
 	}
 });
 
@@ -117,6 +111,5 @@ test("message_user's reply sits in the terminal as an answer does, a blank line 
 	marked.updateResult({ content: [], details: { toUser: { text: "It is done." } }, isError: false });
 	assert.ok(marked.render(60).some((line) => line.includes("\x1b]133;A\x07")));
 	assert.deepEqual([...told("First."), ...told("Second.")], [...answer("First."), ...answer("Second.")]);
-	await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
-	session.dispose();
+	await closeSession(session);
 });

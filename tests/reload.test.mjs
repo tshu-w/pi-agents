@@ -1,15 +1,12 @@
 import "./isolated.mjs";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fixture, isolatedAgentDir } from "./helpers.mjs";
 
-const agentDir = mkdtempSync(join(tmpdir(), "pi-agents-home-"));
-process.env.PI_CODING_AGENT_DIR = agentDir;
-process.on("exit", () => rmSync(agentDir, { recursive: true, force: true }));
-const { pi, ai, EXTENSION, textOf, until, notification, createSession } = await import("./pi.mjs");
+const agentDir = isolatedAgentDir();
+const { pi, ai, EXTENSION, textOf, until, notification, createSession, closeSession, execTool, builtinExtensions } = await import("./pi.mjs");
 
 // Its own file, so that no copy of pi-agents has patched Pi in this process before the test marks Pi as patched.
 test("after /reload over a copy whose patches did not record Sessions, owned Agents still use their owner's MCP tools", async () => {
@@ -27,14 +24,12 @@ test("after /reload over a copy whose patches did not record Sessions, owned Age
 	};
 	const session = await createSession({
 		cwd, route, sessionManager: pi.SessionManager.create(cwd, join(cwd, "sessions")), tools: ["+agent", "+program"],
-		extensionFactories: [{ name: "mcp", builtin: true, factory: pi.createMcpExtension() }],
-		extensions: ["builtin:mcp", EXTENSION, fileURLToPath(new URL("./fixtures/mcp-servers.mjs", import.meta.url))],
+		extensionFactories: builtinExtensions("mcp"),
+		extensions: ["builtin:mcp", EXTENSION, fixture("mcp-servers.mjs")],
 	});
 	await session.bindExtensions({ mode: "print" });
 	await until(() => session.getAllTools().some((tool) => tool.name === "mcp__alpha__shout"), "server connected");
-	const signal = new AbortController().signal;
-	await session.getToolDefinition("agent").execute("spawn", { action: "spawn", name: "worker", message: "shout" }, signal, undefined, session.extensionRunner.createToolContext("spawn", signal));
+	await execTool(session, "agent", { action: "spawn", name: "worker", message: "shout" }, { id: "spawn" });
 	assert.match(textOf((await notification(session, /^<agent-result name="worker"/)).content), /status="completed">\n[\s\S]*\nHI\n<\/agent-result>$/);
-	await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
-	session.dispose();
+	await closeSession(session);
 });

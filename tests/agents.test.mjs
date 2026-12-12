@@ -2,19 +2,17 @@ import "./isolated.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { setTimeout as delay } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
 import { TreeScheduler } from "../src/agents/scheduler.ts";
 import { deferred, hold, waitFor } from "../src/agents/wait.ts";
 import { readMailbox } from "../src/roots/mailbox.ts";
+import { fixture, isolatedAgentDir, readJsonl } from "./helpers.mjs";
 
-const agentDir = mkdtempSync(join(tmpdir(), "pi-agents-home-"));
-process.env.PI_CODING_AGENT_DIR = agentDir;
-process.on("exit", () => rmSync(agentDir, { recursive: true, force: true }));
-const { pi, ai, EXTENSION, PI_PACKAGE, textOf, gate, until, createSession, notification, notificationsOf } = await import("./pi.mjs");
+const agentDir = isolatedAgentDir();
+const { pi, ai, EXTENSION, textOf, gate, until, createSession, closeSession, execTool, notification, notificationsOf, plainTheme, noopUiContext, runtimeNode, renderNotice, openTasksViewer } = await import("./pi.mjs");
 
 const bodyOf = (text) => text.startsWith("<agent-message ") ? text.split("\n").slice(1, -1).join("\n") : text;
 
@@ -49,23 +47,16 @@ async function startRoot(limits = {}, sessionFile) {
 		return ai.fauxAssistantMessage(`answer:${inputs.slice(-1)[0]}|seen:${inputs.join(",")}`);
 	};
 	const sessionManager = sessionFile ? pi.SessionManager.open(sessionFile, dirname(sessionFile), cwd) : pi.SessionManager.create(cwd, join(cwd, "sessions"));
-	const session = await createSession({ cwd, route, extensions: [EXTENSION, fileURLToPath(new URL("./fixtures/tree-extension.ts", import.meta.url))], sessionManager, tools: ["read", "agent"] });
+	const session = await createSession({ cwd, route, extensions: [EXTENSION, fixture("tree-extension.ts")], sessionManager, tools: ["read", "agent"] });
 	await session.bindExtensions({ mode: "print" });
-	const tool = session.getToolDefinition("agent");
 	let calls = 0;
-	const callResult = async (args) => {
-		const id = `test-${++calls}`;
-		const signal = new AbortController().signal;
-		const result = await tool.execute(id, args, signal, undefined, session.extensionRunner.createToolContext(id, signal));
-		return result;
-	};
+	const callResult = (args) => execTool(session, "agent", args, { id: `test-${++calls}` });
 	const call = async (args) => textOf((await callResult(args)).content);
-	const close = async () => {
-		await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
-		session.dispose();
-	};
+	const close = () => closeSession(session);
+	const owner = () => runtimeNode(session);
+	const fullId = (id) => owner().agents.ownedTarget(id).record.id;
 	const waitBusy = (count) => until(() => state.busy >= count, `${count} held turns`);
-	return { session, call, callResult, state, waitBusy, close };
+	return { session, call, callResult, state, owner, fullId, waitBusy, close };
 }
 
 const idOf = (text) => /\((\S+)\)/.exec(text)[1];
@@ -129,7 +120,7 @@ test("an owned Agent holds its Session's locks while it is online and releases t
 });
 
 test("an owned Agent whose Session fails to load after its owner closed releases its Session's locks", async () => {
-	const root = await startRoot({ extensions: [fileURLToPath(new URL("./fixtures/slow-extension.mjs", import.meta.url))] });
+	const root = await startRoot({ extensions: [fixture("slow-extension.mjs")] });
 	await root.call({ action: "spawn", name: "worker", message: "hello" });
 	const hashes = await agentLockHashes(root);
 	await root.close();
@@ -154,7 +145,7 @@ test("agent:spawn lets a listener add entries to a child Session, take its cwd, 
 		const spawnerId = root.session.sessionManager.getSessionId();
 		assert.deepEqual(events, [{ id, spawnerId, disown: false, cwd: "src", entries: [] }, { id: events[1].id, spawnerId, disown: true, cwd: undefined, entries: [] }]);
 		const dir = join(root.session.sessionManager.getSessionDir(), "subagents");
-		const entries = readdirSync(dir).flatMap((file) => readFileSync(join(dir, file), "utf8").trim().split("\n").map((line) => JSON.parse(line)));
+		const entries = readdirSync(dir).flatMap((file) => readJsonl(join(dir, file)));
 		assert.equal(entries.find((entry) => entry.type === "session").cwd, root.session.sessionManager.getCwd());
 		assert.deepEqual(entries.find((entry) => entry.customType === "listener-state").data, { cwd: "src" });
 	} finally {
@@ -186,29 +177,27 @@ test("collapsed, notifications show their result and Agent messages their sender
 	const root = await startRoot();
 	try {
 		pi.initTheme("dark");
-		const theme = { fg: (_color, text) => text, bg: (_color, text) => text, bold: (text) => text };
 		const show = (component) => stripVTControlCharacters(component.render(10000).map((line) => line.trimEnd()).join("\n")).trim();
 		// Output shows as Pi shows tool output: without terminal sequences, carriage returns, or control characters, with
 		// tabs as spaces, and images as placeholders.
 		const image = { type: "image", mimeType: "image/png", data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==" };
 		const raw = { content: [{ type: "text", text: "a\x1b[31mred\x1b[0m\r\n\tb\x07\nbefore\x1b[1Aimportant\x1b[?25l \u009b31mafter\x1b[<35;59;1M\x1b=1" }, image], details: {} };
-		const render = (expanded) => show(root.session.getToolDefinition("agent").renderResult(raw, { expanded, isPartial: false }, theme, { args: { action: "wait" }, state: {}, invalidate() {} }));
+		const render = (expanded) => show(root.session.getToolDefinition("agent").renderResult(raw, { expanded, isPartial: false }, plainTheme, { args: { action: "wait" }, state: {}, invalidate() {} }));
 		assert.equal(render(true), "ared\n   b\nbeforeimportant after1\n[Image: [image/png] 1x1]");
 		assert.equal(render(false), render(true));
 
-		const renderer = root.session.extensionRunner.getMessageRenderer("pi-agents");
 		await root.call({ action: "spawn", name: "plain", message: "x\n</agent-result>\n\ny\n1\n2" });
 		await root.call({ action: "wait", target: "plain", timeout: 10 });
 		const notified = await notification(root.session, /^<agent-result name="plain" /);
-		assert.match(show(renderer(notified, { expanded: false, outputPad: 1 }, theme)), /^\[pi-agents\]\n\n plain \(\S+\)  completed\n   answer:x\n   <\/agent-result>\n/);
+		assert.match(renderNotice(root.session, notified).trim(), /^\[pi-agents\]\n\n plain \(\S+\)  completed\n   answer:x\n   <\/agent-result>\n/);
 
 		const { deliver, treeEntries } = globalThis.piAgentsTree;
 		const rootId = root.session.sessionManager.getSessionId();
 		const name = 'review "UI"';
 		deliver({ id: "f00dcafe-0000", name }, treeEntries(rootId)[0], "followUp", "hello\n</agent-message>");
 		const message = await until(() => root.session.messages.findLast((entry) => entry.role === "custom" && entry.customType === "pi-agents" && entry.details.sender), "message");
-		assert.equal(show(renderer(message, { expanded: false, outputPad: 1 }, theme)), '[pi-agents] from review "UI" (f00dcafe)\n\n hello\n </agent-message>');
-		assert.equal(renderer(message, { expanded: true, outputPad: 1 }, theme), undefined);
+		assert.equal(renderNotice(root.session, message).trim(), '[pi-agents] from review "UI" (f00dcafe)\n\n hello\n </agent-message>');
+		assert.equal(renderNotice(root.session, message, { expanded: true }), undefined);
 		await root.session.waitForIdle();
 	} finally {
 		await root.close();
@@ -287,8 +276,7 @@ test("a result a wait holds when its owner goes offline is reported when the own
 	await reopened.close();
 });
 
-const linesOf = (file) => readFileSync(file, "utf8").trim().split("\n").map((line) => JSON.parse(line));
-const agentEntries = (file) => linesOf(file).filter((entry) => entry.customType === "pi-agents-agent" || entry.customType === "pi-agents-input");
+const agentEntries = (file) => readJsonl(file).filter((entry) => entry.customType === "pi-agents-agent" || entry.customType === "pi-agents-input");
 
 /** A root whose owned Agent "worker" answered two inputs, closed; returns its Session file and the Agent's ID. */
 async function answeredTwice() {
@@ -365,7 +353,7 @@ test("the owner's Session records an owned Agent once and each input change as o
 test("a full Agent record from an older Session is the baseline for the input entries after it", async () => {
 	const { file, id } = await answeredTwice();
 	// As older versions wrote: the record with its inputs, here before the second input ran, then a later change to it.
-	const lines = linesOf(file).map((entry) => {
+	const lines = readJsonl(file).map((entry) => {
 		if (entry.customType === "pi-agents-agent") {
 			return { ...entry, data: { ...entry.data, inputs: [{ id: `${id}:1`, state: "completed", result: "answer:one|seen:one" }, { id: `${id}:2`, state: "queued" }] } };
 		}
@@ -384,8 +372,8 @@ test("the user's input from the viewer reaches the Agent without a sender header
 	const id = idOf(await root.call({ action: "spawn", name: "worker", message: "one" }));
 	await root.call({ action: "wait", target: id, timeout: 10 });
 	assert.deepEqual(await resultsOf(root, 1), [["worker", "completed", "answer:one|seen:one"]]);
-	const owner = globalThis[Symbol.for("pi-agents:runtime")].nodes.get(root.session.sessionManager.getSessionId());
-	const fullId = owner.agents.ownedTarget(id).record.id;
+	const owner = root.owner();
+	const fullId = root.fullId(id);
 	owner.agents.prompt(fullId, "two", "steer");
 	await until(() => owner.agents.conversation(fullId).messages.filter((message) => message.role === "assistant").length === 2, "second answer");
 	const messages = owner.agents.conversation(fullId).messages;
@@ -396,23 +384,15 @@ test("the user's input from the viewer reaches the Agent without a sender header
 
 	// The viewer shows the conversation as Pi's chat does: messages through their renderers, and `!` commands.
 	owner.agents.conversation(fullId).session.recordBashResult("echo hi", { output: "hi\n", exitCode: 0, cancelled: false, truncated: false });
-	pi.initTheme();
-	const { theme } = await import(join(PI_PACKAGE, "dist/modes/interactive/theme/theme.js"));
-	const noop = () => {};
-	let lines;
-	const custom = async (factory) => {
-		if (lines === undefined) return (lines = "", fullId);
-		const viewer = factory({ terminal: { rows: 60, columns: 100 }, requestRender: noop }, theme, { matches: () => false, getKeys: () => [] }, noop);
-		lines = viewer.render(100).map((line) => stripVTControlCharacters(line).trimEnd()).join("\n");
-		assert.match(lines, /• worker .*back\n/);
+	const lines = await openTasksViewer(root.session, fullId, (viewer) => {
+		const rendered = viewer.render(100).map((line) => stripVTControlCharacters(line).trimEnd()).join("\n");
+		assert.match(rendered, /• worker .*back\n/);
 		// A reply still streaming renders as streaming, as Pi tells Markdown transformers.
 		viewer.streaming = { role: "assistant", content: [{ type: "text", text: "partial" }], timestamp: 0 };
 		viewer.render(100);
 		assert.equal(viewer.live.component.isStreaming, true);
-		viewer.dispose();
-	};
-	const runner = root.session.extensionRunner;
-	await runner.getCommand("tasks").handler("", { ...runner.createCommandContext(), ui: { notify: noop, custom } });
+		return rendered;
+	});
 	assert.match(lines, /\[pi-agents\] from \S+\n\n one\n/);
 	assert.match(lines, /\n two\n/);
 	assert.match(lines, /\$ echo hi\n[\s\S]*\bhi\n/);
@@ -458,7 +438,7 @@ test("a steer queued for the waiting Agent ends wait early, and a write does not
 	agent.steer({ role: "custom", customType: "pi-agents", content: "note", display: true, details: { delivery: "write" }, timestamp: Date.now() });
 	let settled = false;
 	const waiting = root.callResult({ action: "wait", target: "worker", timeout: 10 }).finally(() => { settled = true; });
-	await new Promise((resolve) => setTimeout(resolve, 300));
+	await delay(300);
 	assert.equal(settled, false);
 	agent.steer({ role: "user", content: [{ type: "text", text: "look" }], timestamp: Date.now() });
 	const result = await waiting;
@@ -494,7 +474,7 @@ test("a steer sent while an owned Agent's turn is aborting runs in the next turn
 	root.state.stuck = true;
 	const id = idOf(await root.call({ action: "spawn", name: "worker", message: "one" }));
 	await root.waitBusy(1);
-	const owner = globalThis[Symbol.for("pi-agents:runtime")].nodes.get(root.session.sessionManager.getSessionId());
+	const owner = root.owner();
 	const aborting = root.call({ action: "interrupt", target: "worker" });
 	await until(() => owner.agents.ownedTarget(id).turn?.abort.signal.aborted === true, "aborting turn");
 	await root.call({ action: "send", target: "worker", message: "two", deliverAs: "steer" });
@@ -536,7 +516,7 @@ test("the user's abort of a running turn and a queued input ends the queued inpu
 	const id = idOf(await root.call({ action: "spawn", name: "worker", message: "one" }));
 	await root.call({ action: "send", target: "worker", message: "two" });
 	await root.waitBusy(1);
-	const owner = globalThis[Symbol.for("pi-agents:runtime")].nodes.get(root.session.sessionManager.getSessionId());
+	const owner = root.owner();
 	const worker = owner.agents.ownedTarget(id).record;
 	const aborting = owner.agents.abortAgent(worker.id);
 	// While the turn stops, the withdrawn input has ended and no longer counts against the input limit.
@@ -557,17 +537,9 @@ test("aborting from the viewer puts the user's inputs the Agent did not receive 
 	root.state.hold = gate();
 	const id = idOf(await root.call({ action: "spawn", name: "worker", message: "one" }));
 	await root.waitBusy(1);
-	const owner = globalThis[Symbol.for("pi-agents:runtime")].nodes.get(root.session.sessionManager.getSessionId());
-	const fullId = owner.agents.ownedTarget(id).record.id;
-	pi.initTheme();
-	const { theme } = await import(join(PI_PACKAGE, "dist/modes/interactive/theme/theme.js"));
-	const noop = () => {};
-	let text;
-	let again;
-	let selected = false;
-	const custom = async (factory) => {
-		if (!selected) return (selected = true, fullId);
-		const viewer = factory({ terminal: { rows: 60, columns: 100 }, requestRender: noop }, theme, { matches: () => false, getKeys: () => [] }, noop);
+	const owner = root.owner();
+	const fullId = root.fullId(id);
+	const { text, again } = await openTasksViewer(root.session, fullId, async (viewer) => {
 		viewer.send("later", "followUp");
 		viewer.send("now", "steer");
 		// Another sender's input is not the user's to restore.
@@ -576,7 +548,7 @@ test("aborting from the viewer puts the user's inputs the Agent did not receive 
 		viewer.editor.onEscape();
 		// An Esc while the abort runs restores nothing again.
 		viewer.editor.onEscape();
-		text = await until(() => viewer.editor.getText() !== "draft" && viewer.editor.getText(), "restored text");
+		const text = await until(() => viewer.editor.getText() !== "draft" && viewer.editor.getText(), "restored text");
 		// A received steer accounts for one of two inputs with its text; the queued follow-up is restored.
 		await until(() => owner.agents.counts(fullId).state === "idle", "first abort");
 		const busy = root.state.busy;
@@ -590,7 +562,7 @@ test("aborting from the viewer puts the user's inputs the Agent did not receive 
 		await until(() => owner.agents.conversation(fullId).messages.some((message) => message.content === "same"), "steer received");
 		viewer.editor.setText("draft");
 		viewer.editor.onEscape();
-		again = await until(() => viewer.editor.getText() !== "draft" && viewer.editor.getText(), "restored follow-up");
+		const again = await until(() => viewer.editor.getText() !== "draft" && viewer.editor.getText(), "restored follow-up");
 		// A follow-up the Agent receives after its history shrinks, as on compaction, is no longer queued.
 		await until(() => owner.agents.counts(fullId).state === "idle", "aborted");
 		viewer.send("third", "steer");
@@ -606,10 +578,8 @@ test("aborting from the viewer puts the user's inputs the Agent did not receive 
 		viewer.editor.setText("draft");
 		viewer.editor.onEscape();
 		assert.equal(viewer.editor.getText(), "draft");
-		viewer.dispose();
-	};
-	const runner = root.session.extensionRunner;
-	await runner.getCommand("tasks").handler("", { ...runner.createCommandContext(), ui: { notify: noop, custom } });
+		return { text, again };
+	});
 	assert.equal(text, "now\n\nlater\n\ndraft");
 	assert.equal(again, "same\n\ndraft");
 	root.state.hold.open();
@@ -622,8 +592,8 @@ test("a user's steer withdrawn from a running turn ends at once, so it can be se
 	root.state.stuck = true;
 	const id = idOf(await root.call({ action: "spawn", name: "worker", message: "one" }));
 	await root.waitBusy(1);
-	const owner = globalThis[Symbol.for("pi-agents:runtime")].nodes.get(root.session.sessionManager.getSessionId());
-	const fullId = owner.agents.ownedTarget(id).record.id;
+	const owner = root.owner();
+	const fullId = root.fullId(id);
 	owner.agents.prompt(fullId, "now", "steer");
 	assert.deepEqual(owner.agents.userQueue(fullId, true), [{ text: "now", delivery: "steer" }]);
 	const aborting = owner.agents.abortAgent(fullId);
@@ -641,8 +611,8 @@ test("a user's steer sent while a turn stops stays queued and goes with the next
 	root.state.stuck = true;
 	const id = idOf(await root.call({ action: "spawn", name: "worker", message: "one" }));
 	await root.waitBusy(1);
-	const owner = globalThis[Symbol.for("pi-agents:runtime")].nodes.get(root.session.sessionManager.getSessionId());
-	const fullId = owner.agents.ownedTarget(id).record.id;
+	const owner = root.owner();
+	const fullId = root.fullId(id);
 	const aborting = owner.agents.abortAgent(fullId);
 	owner.agents.prompt(fullId, "during", "steer");
 	assert.deepEqual(owner.agents.userQueue(fullId), [{ text: "during", delivery: "steer" }]);
@@ -650,7 +620,7 @@ test("a user's steer sent while a turn stops stays queued and goes with the next
 	root.state.stuck = false;
 	stopping.open();
 	assert.equal(await aborting, true);
-	await new Promise((resolve) => setTimeout(resolve, 100));
+	await delay(100);
 	// The steer starts no turn by itself.
 	assert.equal(root.state.busy, 1);
 	assert.equal(owner.agents.counts(fullId).state, "idle");
@@ -672,8 +642,8 @@ test("after a held message, a notification still does not start a turn", async (
 	root.state.stuck = true;
 	const id = idOf(await root.call({ action: "spawn", name: "worker", message: "one" }));
 	await root.waitBusy(1);
-	const owner = globalThis[Symbol.for("pi-agents:runtime")].nodes.get(root.session.sessionManager.getSessionId());
-	const fullId = owner.agents.ownedTarget(id).record.id;
+	const owner = root.owner();
+	const fullId = root.fullId(id);
 	const aborting = owner.agents.abortAgent(fullId);
 	owner.agents.prompt(fullId, "held", "steer");
 	root.state.hold = gate();
@@ -681,7 +651,7 @@ test("after a held message, a notification still does not start a turn", async (
 	stopping.open();
 	await aborting;
 	assert.deepEqual(owner.agents.accept(fullId, "result", "steer", { fromOwner: false, notice: { results: [] } }), { queued: false });
-	await new Promise((resolve) => setTimeout(resolve, 100));
+	await delay(100);
 	assert.equal(root.state.busy, 1);
 	assert.deepEqual(owner.agents.counts(fullId), { state: "idle", pending: 1, since: undefined, spent: undefined });
 	assert.deepEqual(owner.agents.userQueue(fullId), [{ text: "held", delivery: "steer" }]);
@@ -700,9 +670,8 @@ test("a turn that does not stop within the abort timeout is abandoned, and the t
 	assert.equal(globalThis.piAgentsTree.treeIdle(root.session.sessionManager.getSessionId()), true);
 	// An input sent meanwhile waits for the abandoned turn instead of joining it.
 	await root.call({ action: "send", target: "worker", message: "two" });
-	const owner = globalThis[Symbol.for("pi-agents:runtime")].nodes.get(root.session.sessionManager.getSessionId());
-	const inputs = owner.agents.ownedTarget(id).record.inputs;
-	await new Promise((resolve) => setTimeout(resolve, 100));
+	const inputs = root.owner().agents.ownedTarget(id).record.inputs;
+	await delay(100);
 	assert.equal(inputs[1].state, "queued");
 	root.state.stuck = false;
 	root.state.hold.open();
@@ -723,12 +692,10 @@ test("an Agent message queued in a busy root is listed until taken in and surviv
 		return ai.fauxAssistantMessage("", { stopReason: options?.signal?.aborted ? "aborted" : "stop" });
 	};
 	const sessionManager = pi.SessionManager.create(cwd, join(cwd, "sessions"));
-	const session = await createSession({ cwd, route, extensions: [EXTENSION, fileURLToPath(new URL("./fixtures/tree-extension.ts", import.meta.url))], sessionManager, tools: ["agent"] });
+	const session = await createSession({ cwd, route, extensions: [EXTENSION, fixture("tree-extension.ts")], sessionManager, tools: ["agent"] });
 	const widgets = new Map();
-	const noop = () => {};
-	const uiContext = { notify: noop, setStatus: noop, setWidget: (key, content) => widgets.set(key, content), setFooter: noop, setTitle: noop, setWorkingMessage: noop, select: noop, confirm: noop, input: noop, editor: noop, custom: noop, onTerminalInput: () => noop };
-	await session.bindExtensions({ mode: "interactive", uiContext });
-	const lines = () => widgets.get("pi-agents-queue")({ requestRender: noop }, { fg: (_color, text) => text }).render(80).map((line) => line.trim());
+	await session.bindExtensions({ mode: "interactive", uiContext: noopUiContext({ setWidget: (key, content) => widgets.set(key, content) }) });
+	const lines = () => widgets.get("pi-agents-queue")({ requestRender: () => {} }, plainTheme).render(80).map((line) => line.trim());
 	const node = globalThis.piAgentsTree.nodes.get(sessionManager.getSessionId());
 	const message = '<agent-message name="peer" id="ab" note="Reply with send">\nhello\nthere\n</agent-message>';
 
@@ -769,33 +736,37 @@ test("an Agent message queued in a busy root is listed until taken in and surviv
 	assert.deepEqual(lines(), []);
 	assert.equal(turns, 3);
 	assert.equal(session.messages.at(-2).content, message);
-	await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
-	session.dispose();
+	await closeSession(session);
 });
 
 test("TreeScheduler.resume waits for an in-flight resume and preserves newer or nested suspended state on abort", async () => {
 	const s = new TreeScheduler();
+	const setupSuspended = async (root) => {
+		await s.acquireQueued(root, "a", 1);
+		assert.equal(s.suspend(root, "a"), true);
+		await s.acquireQueued(root, "b", 1);
+	};
+	const expectWaitsForRelease = async (root, promise) => {
+		let done = false;
+		const tracked = promise.then(() => { done = true; });
+		await delay(20);
+		assert.equal(done, false);
+		s.release(root, "b");
+		await tracked;
+		assert.equal(done, true);
+	};
 
 	// Parallel whileSuspended: second resume must wait for the slot instead of returning early.
-	await s.acquireQueued("r1", "a", 1);
-	assert.equal(s.suspend("r1", "a"), true);
-	await s.acquireQueued("r1", "b", 1);
+	await setupSuspended("r1");
 	const first = s.resume("r1", "a", 1);
 	assert.equal(s.suspend("r1", "a"), true);
-	let secondDone = false;
-	const second = s.resume("r1", "a", 1).then(() => { secondDone = true; });
-	await new Promise((resolve) => setTimeout(resolve, 20));
-	assert.equal(secondDone, false);
-	s.release("r1", "b");
-	await Promise.all([first, second]);
-	assert.equal(secondDone, true);
+	await expectWaitsForRelease("r1", s.resume("r1", "a", 1));
+	await first;
 	assert.equal(s.hasCapacity("r1", 1), false);
 	s.release("r1", "a");
 
 	// Catch with suspended.get(id) !== state must not delete a newer suspended state.
-	await s.acquireQueued("r2", "a", 1);
-	assert.equal(s.suspend("r2", "a"), true);
-	await s.acquireQueued("r2", "b", 1);
+	await setupSuspended("r2");
 	const stale = s.resume("r2", "a", 1);
 	s.release("r2", "a");
 	s.release("r2", "b");
@@ -803,38 +774,22 @@ test("TreeScheduler.resume waits for an in-flight resume and preserves newer or 
 	assert.equal(s.suspend("r2", "a"), true);
 	await stale;
 	await s.acquireQueued("r2", "b", 1);
-	let resumed = false;
-	const newer = s.resume("r2", "a", 1).then(() => { resumed = true; });
-	await new Promise((resolve) => setTimeout(resolve, 20));
-	assert.equal(resumed, false);
-	s.release("r2", "b");
-	await newer;
-	assert.equal(resumed, true);
+	await expectWaitsForRelease("r2", s.resume("r2", "a", 1));
 	s.release("r2", "a");
 
 	// Catch with signal.aborted and state.count > 0 must not delete an active nested suspend.
-	await s.acquireQueued("r3", "a", 1);
-	assert.equal(s.suspend("r3", "a"), true);
-	await s.acquireQueued("r3", "b", 1);
+	await setupSuspended("r3");
 	const ac = new AbortController();
 	const aborted = s.resume("r3", "a", 1, ac.signal);
 	assert.equal(s.suspend("r3", "a"), true);
 	ac.abort();
 	await aborted;
 	assert.equal(s.hasCapacity("r3", 1), false);
-	let nestedDone = false;
-	const nested = s.resume("r3", "a", 1).then(() => { nestedDone = true; });
-	await new Promise((resolve) => setTimeout(resolve, 20));
-	assert.equal(nestedDone, false);
-	s.release("r3", "b");
-	await nested;
-	assert.equal(nestedDone, true);
+	await expectWaitsForRelease("r3", s.resume("r3", "a", 1));
 	s.release("r3", "a");
 
 	// Independent abort of a second waiter awaiting state.resuming returns immediately without waiting for the first.
-	await s.acquireQueued("r4", "a", 1);
-	assert.equal(s.suspend("r4", "a"), true);
-	await s.acquireQueued("r4", "b", 1);
+	await setupSuspended("r4");
 	const primary = s.resume("r4", "a", 1);
 	assert.equal(s.suspend("r4", "a"), true);
 	const ac2 = new AbortController();
@@ -853,14 +808,14 @@ test("TreeScheduler.resume waits for an in-flight resume and preserves newer or 
 test("spawn and create reject during shutdown without leaking permits, locks, or outbox entries", async () => {
 	const root = await startRoot({ maxConcurrent: 2, maxOutstanding: 2 });
 	const rootId = root.session.sessionManager.getSessionId();
-	const owner = globalThis[Symbol.for("pi-agents:runtime")].nodes.get(rootId);
+	const owner = root.owner();
 	const { scheduler } = globalThis[Symbol.for("pi-agents:runtime")];
 	root.state.hold = gate();
 	root.state.stuck = true;
 	await root.call({ action: "spawn", name: "a", message: "hold" });
 	await root.waitBusy(1);
 	const closing = root.close();
-	await new Promise((resolve) => setTimeout(resolve, 20));
+	await delay(20);
 	assert.throws(() => owner.agents.spawn({ name: "late-spawn", message: "nope" }), /offline/i);
 	assert.throws(() => owner.agents.create({ name: "late-create" }), /offline/i);
 	assert.equal(scheduler.outstanding(rootId), 1);
@@ -873,9 +828,8 @@ test("spawn and create reject during shutdown without leaking permits, locks, or
 
 test("userQueue withdraw aborts an unstarted turn whose only input was the user's", async () => {
 	const root = await startRoot({ maxConcurrent: 1, maxOutstanding: 4 });
-	const rootId = root.session.sessionManager.getSessionId();
-	const owner = globalThis[Symbol.for("pi-agents:runtime")].nodes.get(rootId);
-	const bId = owner.agents.ownedTarget(idOf(await root.call({ action: "spawn", name: "b", message: "init" }))).record.id;
+	const owner = root.owner();
+	const bId = root.fullId(idOf(await root.call({ action: "spawn", name: "b", message: "init" })));
 	await root.call({ action: "wait", target: "b", timeout: 10 });
 	root.state.hold = gate();
 	await root.call({ action: "spawn", name: "a", message: "hold" });
@@ -885,7 +839,7 @@ test("userQueue withdraw aborts an unstarted turn whose only input was the user'
 	assert.deepEqual(owner.agents.userQueue(bId, true), [{ text: "withdrawn", delivery: "followUp" }]);
 	root.state.hold.open();
 	await root.call({ action: "wait", target: "a", timeout: 10 });
-	await new Promise((resolve) => setTimeout(resolve, 50));
+	await delay(50);
 	assert.equal(root.state.busy, busyBefore);
 	assert.equal(owner.agents.counts(bId).state, "idle");
 	await root.close();

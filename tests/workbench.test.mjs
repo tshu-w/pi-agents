@@ -13,6 +13,7 @@ const reply = (content, timestamp, stopReason = "toolUse") => ({ role: "assistan
 const text = (value) => ({ type: "text", text: value });
 const call = (name) => ({ type: "toolCall", id: name, name, arguments: {} });
 const notice = (value, timestamp) => ({ role: "custom", customType: "pi-agents", content: value, display: true, details: {}, timestamp });
+const told = (value, timestamp, toolCallId = "message_user") => ({ role: "toolResult", toolCallId, toolName: "message_user", content: [text("Message sent.")], details: { toUser: { text: value } }, isError: false, timestamp });
 const show = (messages, options) => stripVTControlCharacters(conversation(modules, messages, { outputPad: 1, ...options }).render(100).join("\n"));
 
 test("the preview folds each finished turn behind a Worked for rule", () => {
@@ -54,7 +55,6 @@ test("a turn that ended folds while a background Program keeps the Session worki
 });
 
 test("with toUser, a main Agent's turn keeps only what it said through message_user, and one that said nothing folds whole", () => {
-	const told = (value, timestamp) => ({ role: "toolResult", toolCallId: "message_user", toolName: "message_user", content: [text("Message sent.")], details: { toUser: { text: value } }, isError: false, timestamp });
 	const messages = [
 		user("First question", 0),
 		reply([text("Working on it"), call("bash")], 1000),
@@ -73,11 +73,10 @@ test("with toUser, a main Agent's turn keeps only what it said through message_u
 });
 
 test("with toUser, what message_user said sits after the rule as an answer does, one blank line apart", () => {
-	const told = (value, timestamp) => ({ role: "toolResult", toolCallId: value, toolName: "message_user", content: [text("Message sent.")], details: { toUser: { text: value } }, isError: false, timestamp });
-	const lines = (messages, options) => stripVTControlCharacters(conversation(modules, messages, { outputPad: 1, working: false, ...options }).render(100).join("\n")).split("\n").map((line) => line.trimEnd());
+	const lines = (messages, options) => show(messages, { working: false, ...options }).split("\n").map((line) => line.trimEnd());
 	const plain = lines([user("Question", 0), reply([call("bash")], 1000), reply([text("It is done.")], 5000, "stop")]);
-	const toUser = lines([user("Question", 0), reply([call("bash")], 1000), reply([call("message_user")], 2000), told("It is done.", 3000), reply([text("Record")], 5000, "stop")], { toUser: true });
+	const toUser = lines([user("Question", 0), reply([call("bash")], 1000), reply([call("message_user")], 2000), told("It is done.", 3000, "It is done."), reply([text("Record")], 5000, "stop")], { toUser: true });
 	assert.deepEqual(toUser, plain);
-	const two = lines([user("Question", 0), reply([call("bash")], 1000), reply([call("message_user")], 2000), told("First.", 3000), reply([call("message_user")], 4000), told("Second.", 4500), reply([text("Record")], 5000, "stop")], { toUser: true });
+	const two = lines([user("Question", 0), reply([call("bash")], 1000), reply([call("message_user")], 2000), told("First.", 3000, "First."), reply([call("message_user")], 4000), told("Second.", 4500, "Second."), reply([text("Record")], 5000, "stop")], { toUser: true });
 	assert.deepEqual(two.slice(two.indexOf("First.".padStart(7)), two.indexOf("Second.".padStart(8)) + 1), [" First.", "", " Second."]);
 });

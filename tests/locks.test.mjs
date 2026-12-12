@@ -5,25 +5,14 @@ import { mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSyn
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { isLocked, lockSnapshot, pruneLocks, reserve } from "../src/roots/locks.mjs";
+import { killAndWait as kill, moduleUrl, spawnLockHolder } from "./helpers.mjs";
 
 const dir = mkdtempSync("/tmp/pa-locks-");
 after(() => rmSync(dir, { recursive: true, force: true }));
 const locks = () => readdirSync(dir).filter((name) => name.endsWith(".lock"));
 const file = join(dir, "2026-01-01T00-00-00-000Z_lock-a.jsonl");
-
-async function holder() {
-	const locksModule = new URL("../src/roots/locks.mjs", import.meta.url).href;
-	const child = spawn(process.execPath, ["--input-type=module", "-e",
-		`const { reserve } = await import(${JSON.stringify(locksModule)}); reserve(${JSON.stringify(dir)}, ${JSON.stringify(file)}, "lock-a"); console.log("held"); setInterval(() => {}, 1000);`,
-	], { stdio: ["ignore", "pipe", "inherit"] });
-	await new Promise((resolve) => child.stdout.once("data", resolve));
-	return child;
-}
-
-async function kill(child) {
-	child.kill("SIGKILL");
-	await new Promise((resolve) => child.once("exit", resolve));
-}
+const locksModule = moduleUrl("../src/roots/locks.mjs");
+const holder = () => spawnLockHolder(dir, file, "lock-a");
 
 test("lock files go away on release, and those of a killed holder once pruned", async () => {
 	reserve(dir, file, "lock-a").release();
@@ -74,16 +63,16 @@ test("a killed holder's locks are taken over at once, as are locks whose PID ano
 });
 
 test("a process that replaces itself with execve takes over the locks its previous image left", async () => {
-	const locksModule = JSON.stringify(new URL("../src/roots/locks.mjs", import.meta.url).href);
+	const locksHref = JSON.stringify(locksModule);
 	const other = join(dir, "2026-01-01T00-00-00-000Z_lock-b.jsonl");
 	// A second lock directory where the previous image held the same Session.
 	const second = mkdtempSync("/tmp/pa-locks-");
-	const next = `const { reserve } = await import(${locksModule});
+	const next = `const { reserve } = await import(${locksHref});
 		try { reserve(${JSON.stringify(dir)}, ${JSON.stringify(file)}, "lock-a"); reserve(${JSON.stringify(second)}, ${JSON.stringify(file)}, "lock-a"); console.log("held"); }
 		catch (error) { console.log(error.code); }
 		setInterval(() => {}, 1000);`;
 	// The first image holds two Sessions' locks and replaces itself without releasing them, as Pi's restart does.
-	const child = spawn(process.execPath, ["--input-type=module", "-e", `const { reserve } = await import(${locksModule});
+	const child = spawn(process.execPath, ["--input-type=module", "-e", `const { reserve } = await import(${locksHref});
 		reserve(${JSON.stringify(dir)}, ${JSON.stringify(file)}, "lock-a");
 		reserve(${JSON.stringify(dir)}, ${JSON.stringify(other)}, "lock-b");
 		reserve(${JSON.stringify(second)}, ${JSON.stringify(file)}, "lock-a");
@@ -101,7 +90,6 @@ test("a process that replaces itself with execve takes over the locks its previo
 });
 
 test("an image clears its previous image's locks without dropping the ones it holds", async () => {
-	const locksModule = new URL("../src/roots/locks.mjs", import.meta.url).href;
 	const session = (name) => JSON.stringify(join(dir, `2026-01-01T00-00-00-000Z_${name}.jsonl`));
 	const child = spawn(process.execPath, ["--input-type=module", "-e", `
 		import { readdirSync, realpathSync } from "node:fs";
@@ -150,7 +138,6 @@ test("a process shares its own lock table across symlinked state directories", (
 });
 
 test("contenders and a pruner never let two processes hold a lock at once", async () => {
-	const locksModule = new URL("../src/roots/locks.mjs", import.meta.url).href;
 	const log = join(dir, "log");
 	const run = (loop) => new Promise((resolve, reject) => {
 		const child = spawn(process.execPath, ["--input-type=module", "-e", `

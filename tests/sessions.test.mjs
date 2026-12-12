@@ -9,18 +9,17 @@ import { createSessions } from '../src/daemon/sessions.mjs';
 import { ensureDaemon } from '../src/daemon/client.mjs';
 import { alive } from '../src/host/client.mjs';
 import { openStream } from '../src/roots/transport.mjs';
+import { sessionHeader, tempDir } from './helpers.mjs';
 
 test('a turn that ends while no terminal is attached needs attention until one attaches, across daemon restarts', async t => {
-  const base = await mkdtemp('/tmp/pa-seen-');
-  t.after(() => rm(base, { recursive: true, force: true }));
+  const base = await tempDir(t, '/tmp/pa-seen-');
   const paths = statePaths({ PI_AGENTS_STATE_DIR: base });
   const sessionDir = join(base, 'sessions');
   await mkdir(join(sessionDir, 'project'), { recursive: true });
-  const session = id => JSON.stringify({ type: 'session', version: 3, id, cwd: base, timestamp: new Date().toISOString() }) + '\n';
-  for (const id of ['a', 'b', 'c']) await writeFile(join(sessionDir, 'project', `${id}.jsonl`), session(id));
+  for (const id of ['a', 'b', 'c']) await writeFile(join(sessionDir, 'project', `${id}.jsonl`), sessionHeader(id, base));
   // A Session opened from outside the session directory, as with `pi --session <path>`.
   const outside = join(base, 'd.jsonl');
-  await writeFile(outside, session('d'));
+  await writeFile(outside, sessionHeader('d', base));
   let sessions = await createSessions(paths, sessionDir);
   const attention = async () => Object.fromEntries((await sessions.list()).map(row => [row.id, row.attention]));
   // Sessions from before the daemon are not listed.
@@ -64,13 +63,12 @@ test('a turn that ends while no terminal is attached needs attention until one a
 });
 
 test('main Agents are always listed and named; another Agent\'s turn needs attention only if it failed or did not reply', async t => {
-  const base = await mkdtemp('/tmp/pa-main-');
-  t.after(() => rm(base, { recursive: true, force: true }));
+  const base = await tempDir(t, '/tmp/pa-main-');
   const paths = statePaths({ PI_AGENTS_STATE_DIR: base });
   const sessionDir = join(base, 'sessions');
   await mkdir(join(sessionDir, 'project'), { recursive: true });
   const file = id => join(sessionDir, 'project', `${id}.jsonl`);
-  for (const id of ['a', 'b', 'c', 'd', 'e']) await writeFile(file(id), JSON.stringify({ type: 'session', version: 3, id, cwd: base, timestamp: new Date().toISOString() }) + '\n');
+  for (const id of ['a', 'b', 'c', 'd', 'e']) await writeFile(file(id), sessionHeader(id, base));
   const sessions = await createSessions(paths, sessionDir);
   const rows = async () => Object.fromEntries((await sessions.list()).map(row => [row.id, [row.main, row.attention]]));
 
