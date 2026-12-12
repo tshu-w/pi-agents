@@ -12,7 +12,7 @@ import { CANCELLED_BY_USER, nodes, OFFLINE_RESULT, trackTreeWork, treeChanged, t
 import { deferred, settlesBy, throwSettled, waitText } from "../agents/wait.ts";
 import { rejectFields } from "../output.ts";
 import { agentSession, lane, steerQueued } from "../roots/rpc-patches.ts";
-import { programDescription, programLoadout, programRenderers, type PiCodemode } from "./codemode.ts";
+import { pendingNamespaces, programDescription, programLoadout, programRenderers, type PiCodemode } from "./codemode.ts";
 import { CLEANUP_TIMEOUT_MS, executeProgram, PROGRAM_TOOL_NAME, programScope, withAgentPrefix, type ModelUsage, type ProgramRunOptions } from "./execute.ts";
 import { commandSession, runDetached } from "./pi-patches.ts";
 import { CLEANUP_ERROR, programListLine } from "./programs.ts";
@@ -85,6 +85,7 @@ export function registerProgramTools(
 				appendEntry: (t, d) => pi.appendEntry(t, d),
 				getToolNamespace: name => pi.getAllTools().find(t => t.name === name)?.namespace,
 				getToolGuidelines: () => new Map(pi.getAllTools().map(t => [t.name, t.promptGuidelines ?? []])),
+				getPendingNamespaces: () => pendingNamespaces(pi),
 			});
 		} finally {
 			const deadline = Date.now() + CLEANUP_TIMEOUT_MS;

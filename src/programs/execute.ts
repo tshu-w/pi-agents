@@ -22,6 +22,7 @@ export interface ProgramRunOptions {
 	timeout?: number; globals: (track: CallTracker) => CodemodeTool[]; prepare: (code: string) => string; onUpdate?: AgentToolUpdateCallback<unknown>;
 	detached: () => boolean; abort: () => void; modelUsage: Map<string, ModelUsage>;
 	appendEntry(customType: string, data: unknown): void; getToolNamespace(name: string): { name: string } | undefined; getToolGuidelines(): Map<string, string[]>;
+	getPendingNamespaces?(): readonly unknown[];
 }
 interface AgentOptions { name?: string; cwd?: string; context?: "fresh" | "fork"; model?: string; thinkingLevel?: string; }
 interface SendOptions { deliverAs?: "followUp" | "steer" | "write"; schema?: unknown; timeout?: number; }
@@ -258,7 +259,7 @@ export async function executeProgram(toolCallId: string, source: string, signal:
 			process.env.PI_CODEMODE_MAX_WORKERS = String(Number.MAX_SAFE_INTEGER);
 			try {
 				return executeCodemode(toolCallId, { code: source }, signal, u => { last = u; seen = (u.details as { calls?: CallRecord[] } | undefined)?.calls ?? seen; publish(); }, programCtx, {
-					models: true, appendEntry: options.appendEntry, getToolNamespace: options.getToolNamespace, getToolGuidelines: options.getToolGuidelines,
+					models: true, appendEntry: options.appendEntry, getToolNamespace: options.getToolNamespace, getToolGuidelines: options.getToolGuidelines, getPendingNamespaces: options.getPendingNamespaces,
 				});
 			} finally { if (prev === undefined) delete process.env.PI_CODEMODE_MAX_WORKERS; else process.env.PI_CODEMODE_MAX_WORKERS = prev; }
 		});

@@ -985,3 +985,107 @@ test("a Program's models usage counts once: in its tool result in the foreground
 	assert.deepEqual(byModel(programUsage().slice(before + 2)), expected);
 	assert.equal(root.session.messages.at(-1).usage, undefined);
 });
+
+test("programLoadout calls 4-arg (Pi <= 1.9.1) and 5-arg (Pi 1.10.0) createCodemodeSection", async () => {
+	const { programLoadout } = await import("../src/programs/codemode.ts");
+	const tools = [{ name: "read", exposure: "direct" }, { name: "mcp__docs__get", exposure: "codemode" }];
+	const pending = [{ namespace: { name: "mcp__docs" }, ready: Promise.resolve() }];
+	const runLoadout = (createCodemodeSection, getPendingNamespaces) => {
+		let onBeforeStart;
+		const mockPi = {
+			getFlag: () => undefined,
+			getSettings: () => ({ codemode: { mode: "only", inlineBudget: 42 } }),
+			getActiveTools: () => ["read", "program"],
+			getAllTools: () => tools,
+			on: (event, handler) => { if (event === "before_agent_start") onBeforeStart = handler; },
+			...(getPendingNamespaces ? { getPendingNamespaces } : {}),
+		};
+		programLoadout(mockPi, {
+			createCodemodeToolDefinition: () => ({ prepareLoadout: () => ({}) }),
+			createCodemodeSection,
+			inlineBudget: 10,
+		}, "intro", "agentApi");
+		const ev = { systemPromptOptions: { sections: {} } };
+		onBeforeStart(ev);
+		return ev.systemPromptOptions.sections.program;
+	};
+
+	const calls4 = [];
+	assert.equal(
+		runLoadout((t, active, mode, budget) => { calls4.push([t, active, mode, budget]); return "sec4"; }),
+		"sec4",
+	);
+	assert.equal(calls4.length, 1);
+	assert.equal(calls4[0][0], tools);
+	assert.deepEqual([...calls4[0][1]], ["read", "program"]);
+	assert.equal(calls4[0][2], "only");
+	assert.equal(calls4[0][3], 42);
+
+	const calls5 = [];
+	assert.equal(
+		runLoadout((t, p, active, mode, budget) => { calls5.push([t, p, active, mode, budget]); return "sec5"; }, () => pending),
+		"sec5",
+	);
+	assert.equal(calls5.length, 1);
+	assert.equal(calls5[0][0], tools);
+	assert.equal(calls5[0][1], pending);
+	assert.deepEqual([...calls5[0][2]], ["read", "program"]);
+	assert.equal(calls5[0][3], "only");
+	assert.equal(calls5[0][4], 42);
+
+	const calls5Fallback = [];
+	assert.equal(
+		runLoadout((t, p, active, mode, budget) => { calls5Fallback.push([t, p, active, mode, budget]); return "sec5-empty"; }),
+		"sec5-empty",
+	);
+	assert.deepEqual(calls5Fallback[0][1], []);
+});
+
+test("registerProgramTools forwards getPendingNamespaces through executeProgram to executeCodemode", async () => {
+	const { loadPiCodemode } = await import("../src/programs/codemode.ts");
+	const { registerProgramTools } = await import("../src/programs/tool.ts");
+	const piCodemode = await loadPiCodemode();
+	const origExecute = piCodemode.executeCodemode;
+	const seen = [];
+	piCodemode.executeCodemode = async (_id, _input, _signal, _onUpdate, _ctx, options) => {
+		seen.push(options.getPendingNamespaces?.());
+		return { content: [{ type: "text", text: "ok" }], details: {} };
+	};
+	const runOnce = async (getPendingNamespaces) => {
+		const registered = new Map();
+		const mockPi = {
+			getFlag: () => undefined,
+			getSettings: () => ({}),
+			getActiveTools: () => ["program"],
+			getAllTools: () => [],
+			on: () => {},
+			appendEntry: () => {},
+			registerTool: (def) => registered.set(def.name, def),
+			registerCommand: () => {},
+			registerMessageRenderer: () => {},
+			...(getPendingNamespaces ? { getPendingNamespaces } : {}),
+		};
+		const tools = registerProgramTools(mockPi, {
+			agentDir,
+			settings: { maxConcurrent: 1, maxOutstanding: 1, extensions: [] },
+			piCodemode,
+			requireNode: () => ({ id: "root", rootId: "root", scopeId: "root", programs: {}, agents: { whileSuspended: (fn) => fn() } }),
+		});
+		const ctx = { cwd: agentDir, mode: "print", sessionManager: {}, tools: [], modelRegistry: { classify: async () => ({}), generateImages: async () => ({}) }, executeTool: async () => ({}) };
+		try {
+			await registered.get("program").execute("call-1", { action: "run", code: "return 1" }, undefined, undefined, ctx);
+		} finally {
+			await tools.shutdown();
+		}
+	};
+	const pending = [{ namespace: { name: "mcp__echo" }, ready: Promise.resolve() }];
+	try {
+		await runOnce(() => pending);
+		await runOnce(undefined);
+	} finally {
+		piCodemode.executeCodemode = origExecute;
+	}
+	assert.equal(seen.length, 2);
+	assert.equal(seen[0], pending);
+	assert.deepEqual(seen[1], []);
+});

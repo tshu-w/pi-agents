@@ -18,7 +18,10 @@ export interface PiWorkerSource { getQuickJSWasmPath(): string; getCodemodeWorke
 export interface PiCodemode {
 	createCodemodeToolDefinition(options: Record<string, unknown>): ToolDefinition & { reachesTools: (input: { code: unknown }) => "all" | string[] };
 	createCodemodeDescription?(tools: unknown[], options?: Record<string, unknown>): string;
-	createCodemodeSection?(tools: unknown[], active: Set<string>, mode: "on" | "only", budget: number): string | undefined;
+	createCodemodeSection?: {
+		(tools: unknown[], active: Set<string>, mode: "on" | "only", budget: number): string | undefined;
+		(tools: unknown[], pending: readonly unknown[], active: Set<string>, mode: "on" | "only", budget: number): string | undefined;
+	};
 	inlineBudget?: number;
 	codemodeSchema: unknown;
 	executeCodemode(toolCallId: string, input: { code: string }, signal: AbortSignal | undefined, onUpdate: AgentToolUpdateCallback<unknown> | undefined, ctx: ExtensionToolContext, options: Record<string, unknown>): Promise<AgentToolResult<unknown> & { isError?: boolean }>;
@@ -82,17 +85,24 @@ function describeProgram(intro: string, agentApi: string, codemodeDescription: s
 	return `${intro}\n\n${before}\n\n${agentApi}${after}`;
 }
 
+export const pendingNamespaces = (pi: ExtensionAPI): readonly unknown[] => (pi as { getPendingNamespaces?: () => readonly unknown[] }).getPendingNamespaces?.() ?? [];
+
 export function programLoadout(pi: ExtensionAPI, piCodemode: PiCodemode, intro: string, agentApi: string): NonNullable<ToolDefinition["prepareLoadout"]> {
 	let listed: Set<string> | undefined;
 	const { prepareLoadout } = piCodemode.createCodemodeToolDefinition({
 		models: true, getMode: () => codemodeSettings(pi).mode, getInlineBudget: () => codemodeSettings(pi).inlineBudget, getListedTools: () => listed,
 	});
 	if (piCodemode.createCodemodeSection) {
+		const createSection = piCodemode.createCodemodeSection;
 		pi.on("before_agent_start", ev => {
 			const active = new Set(pi.getActiveTools()), tools = pi.getAllTools();
 			listed = new Set(tools.filter(t => t.exposure === "direct" && active.has(t.name)).map(t => t.name));
-			const { mode, inlineBudget } = codemodeSettings(pi);
-			const section = active.has(PROGRAM_TOOL_NAME) ? piCodemode.createCodemodeSection!(tools, active, mode, inlineBudget ?? piCodemode.inlineBudget ?? 0) : undefined;
+			const { mode, inlineBudget } = codemodeSettings(pi), budget = inlineBudget ?? piCodemode.inlineBudget ?? 0;
+			const section = active.has(PROGRAM_TOOL_NAME)
+				? createSection.length >= 5
+					? createSection(tools, pendingNamespaces(pi), active, mode, budget)
+					: createSection(tools, active, mode, budget)
+				: undefined;
 			if (section) ev.systemPromptOptions.sections[PROGRAM_TOOL_NAME] = section;
 			else delete ev.systemPromptOptions.sections[PROGRAM_TOOL_NAME];
 		});
