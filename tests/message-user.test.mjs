@@ -38,7 +38,7 @@ test("with messageUser, the main Agent alone has message_user, whose result carr
 	const result = session.messages.find((message) => message.role === "toolResult" && message.toolName === "message_user");
 	assert.deepEqual([result.isError, result.details, result.content[0].text], [false, { toUser: { text: "It is done." } }, "Message sent."]);
 	const definition = session.getToolDefinition("message_user");
-	assert.equal(definition.description, "Send the user a message, only when the user needs to hear from you. The rest of your output is a record of your work, not a message to the user.");
+	assert.equal(definition.description, "Send a message to the user. Regular text output is internal and not shown to the user.");
 	assert.equal(definition.parameters.properties.text.description, "What to say to the user");
 	await closeSession(session);
 	for (const options of [{ messageUser: true, main: false }, { messageUser: false, main: true }, { messageUser: true, main: true, excludeTools: ["message_user"] }]) {
