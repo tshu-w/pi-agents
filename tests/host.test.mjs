@@ -192,6 +192,20 @@ test("closing a preview marks its Session seen, and the next Session takes its r
 		await stopHosts((await listHosts(paths)).filter((entry) => names.includes(entry.session?.name)));
 	});
 	await until(() => workbench.text().includes("needs attention"), "connected");
+	// Other tests' Sessions may need attention too, as "spawn" does with a turn that ends after its terminal detached, and
+	// the hosts' fast clocks may sort them among these, so they are seen first.
+	let listed, closed = false;
+	const viewer = await openStream(paths.daemon, { action: "stream", role: "workbench" }, {
+		onMessage: (m) => { if (m?.type === "sessions") listed ??= m.sessions; },
+		onClose: () => { closed = true; },
+	});
+	try {
+		const sessions = await until(() => { if (!listed && closed) throw new Error("The workbench stream closed before listing Sessions"); return listed; }, "Sessions listed");
+		for (const session of sessions) if (session.attention) viewer.send({ type: "see", id: session.id });
+	} finally {
+		await viewer.end(1000);
+	}
+	await until(() => workbench.text().includes("· 0 needs attention"), "others seen");
 	const ids = {};
 	for (const name of names) {
 		const { code, stdout } = await run(["--name", name, "--mode", "json", name]);
