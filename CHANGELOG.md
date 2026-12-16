@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-16
+
+### Fixed
+
+- Add `promptSnippet` to `message_user` so it appears in the system prompt's tool list, and tighten its tool description.
+
 ## [0.8.0] - 2026-12-12
 
 ### Added
