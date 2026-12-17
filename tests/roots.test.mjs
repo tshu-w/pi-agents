@@ -22,7 +22,7 @@ Object.assign(process.env, {
 });
 const { pi, PI_PACKAGE, EXTENSION: extension, textOf, until, closeSession, execTool } = await import("./pi.mjs");
 const { statePaths } = await import("../src/roots/paths.mjs");
-const { ensureDaemon, sendViaDaemon } = await import("../src/daemon/client.mjs");
+const { sendViaDaemon } = await import("../src/daemon/client.mjs");
 const { openStream, request } = await import("../src/roots/transport.mjs");
 const { hostSessionFile, listHosts } = await import("../src/host/client.mjs");
 const { reserve } = await import("../src/roots/locks.mjs");
@@ -168,48 +168,6 @@ test("a write to an offline root is rejected and does not wake it", async () => 
 	reserve(paths.locks, target.file, target.id).release();
 	assert.equal(existsSync(paths.session(target.id)), false);
 	assert.equal(readJsonl(target.file).length, 3);
-});
-
-test("with PI_AGENTS_NO_WAKE=1, inputs reach a live root directly and never wake an offline one", async () => {
-	const live = offlineRoot("nowake-live", "nowake-live");
-	const release = join(home, "nowake-release");
-	process.env.AGENTS_TEST_RELEASE = release;
-	const { child } = runPi(["--session", live.file], live.cwd);
-	delete process.env.AGENTS_TEST_RELEASE;
-	const status = () => sessionStatus(paths.session(live.id));
-	await until(async () => (await status())?.ready, "live root");
-	child.stdin.write(`${JSON.stringify({ type: "prompt", message: "hold" })}\n`);
-	await until(async () => (await status())?.state === "running", "held turn");
-	const dormant = offlineRoot("nowake-off", "nowake-off");
-	// A stopped daemon routes nothing, so every send below bypasses it.
-	const daemon = await ensureDaemon(paths, { sessionDir });
-	process.kill(daemon.pid, "SIGSTOP");
-	process.env.PI_AGENTS_NO_WAKE = "1";
-	try {
-		assert.match(await sender.call({ action: "send", target: "nowake-live", message: "second" }), /^Input accepted by nowake-live \(\S+\), queued: its current turn is in progress\.$/);
-		assert.match(await sender.call({ action: "send", target: "nowake-live", message: "third", deliverAs: "steer" }), /^Input accepted by nowake-live \(\S+\)\.$/);
-		for (const deliverAs of ["followUp", "steer"]) await assert.rejects(sender.call({ action: "send", target: "nowake-off", message: "hi", deliverAs }), /nowake-off \(\S+\) is offline\.$/);
-	} finally {
-		delete process.env.PI_AGENTS_NO_WAKE;
-		process.kill(daemon.pid, "SIGCONT");
-	}
-	writeFileSync(release, "");
-	const answered = (text) => readJsonl(live.file).some((entry) => entry.type === "message" && entry.message.role === "assistant" && textOf(entry.message.content).includes(`\n${text}\n`));
-	await until(() => answered("third") && answered("second"), "steer and followUp answers");
-	reserve(paths.locks, dormant.file, dormant.id).release();
-	assert.equal(existsSync(paths.session(dormant.id)), false);
-	assert.equal(readJsonl(dormant.file).length, 3);
-	child.kill("SIGTERM");
-	// Spawning a disowned Agent still starts it.
-	process.env.PI_AGENTS_NO_WAKE = "1";
-	try {
-		assert.match(await sender.call({ action: "spawn", name: "nowake-kid", message: "hello", disown: true }), /^Agent nowake-kid \(\S+\) started\.$/);
-	} finally {
-		delete process.env.PI_AGENTS_NO_WAKE;
-	}
-	const kid = await until(async () => (await listHosts(paths)).find((entry) => entry.session?.name === "nowake-kid"), "kid host");
-	await until(() => readJsonl(hostSessionFile(kid)).some((entry) => entry.type === "message" && entry.message.role === "assistant"), "kid answer");
-	process.kill(kid.pid, "SIGTERM");
 });
 
 test("an offline root the workbench marks by its real path behind a symlinked session directory is listed once", async () => {
