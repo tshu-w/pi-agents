@@ -21,9 +21,10 @@ export interface RootHooks {
 }
 type SendError = Error & { code?: string; uncertainDelivery?: boolean };
 
-const SEND_ERRORS: Record<string, (l: string, m: string) => string> = {
-	ENOENT: l => `${l} is offline, and a write does not start it. Send an input instead.`,
-	ECONNREFUSED: l => `${l} is offline, and a write does not start it. Send an input instead.`,
+const offline = (l: string, _m: string, directInput: boolean) => directInput ? `${l} is offline.` : `${l} is offline, and a write does not start it. Send an input instead.`;
+const SEND_ERRORS: Record<string, (l: string, m: string, directInput: boolean) => string> = {
+	ENOENT: offline,
+	ECONNREFUSED: offline,
 	NOT_READY: l => `${l} is still starting. Try again shortly.`,
 	HOST_START_FAILED: (l, m) => `${l} could not start: ${m}`,
 	UNAVAILABLE: (l, m) => `${l} cannot take messages: ${m}.`,
@@ -125,12 +126,13 @@ export function createRootRuntime(pi: ExtensionAPI, hooks: RootHooks) {
 				id, name, cwd, state, sessionFile, ...(model && { model: modelLabel(model.provider, model.modelId, model.thinkingLevel) }),
 			}));
 		},
-		async send(target: { id: string; label: string }, delivery: RootDelivery, body: string, signal?: AbortSignal): Promise<{ queued: boolean }> {
+		async send(target: { id: string; label: string }, delivery: RootDelivery, body: string, signal?: AbortSignal, { wake = false } = {}): Promise<{ queued: boolean }> {
 			if (!active || !ready) throw new Error("This Session is not saved, so it cannot message other root Agents.");
 			const sender = { id: active.sessionManager.getSessionId(), ...(pi.getSessionName() ? { name: pi.getSessionName() } : {}) };
 			const message: RootMessage = { id: randomUUID(), sender, recipient: target.id, body, deliverAs: delivery };
+			const noWake = !wake && process.env.PI_AGENTS_NO_WAKE === "1", direct = delivery === "write" || noWake;
 			const deliver = async (): Promise<{ queued?: boolean }> => {
-				if (delivery === "write") {
+				if (direct) {
 					const r = await request(paths.session(target.id), { action: "deliver", message }, { signal });
 					if (r?.accepted !== true || r.messageId !== message.id) throw Object.assign(new Error("Invalid acknowledgement"), { uncertainDelivery: true });
 					return r;
@@ -148,7 +150,7 @@ export function createRootRuntime(pi: ExtensionAPI, hooks: RootHooks) {
 				const err = e as SendError;
 				if (signal?.aborted) throw new Error(`Sending to ${target.label} was cancelled.`);
 				if (resent) throw new Error(`${target.label} did not confirm the message. It may have received it.`);
-				throw new Error(err.code && Object.hasOwn(SEND_ERRORS, err.code) ? SEND_ERRORS[err.code](target.label, err.message) : `Sending to ${target.label} failed: ${err.message}`);
+				throw new Error(err.code && Object.hasOwn(SEND_ERRORS, err.code) ? SEND_ERRORS[err.code](target.label, err.message, noWake && delivery !== "write") : `Sending to ${target.label} failed: ${err.message}`);
 			}
 		},
 		async start(ctx: ExtensionContext): Promise<void> {

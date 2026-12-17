@@ -66,7 +66,7 @@ export function registerAgentTool(
 						if (params.context === "fork") throw new Error("Only an owned Agent can fork the caller's context.");
 						if (self.ownerId !== undefined) throw new Error("Only a root Agent can disown an Agent.");
 						const root = agents.disown({ name: params.name, cwd: params.cwd, model: params.model, thinkingLevel: params.thinkingLevel });
-						await roots.send({ id: root.id, label: root.name }, "followUp", params.message, signal);
+						await roots.send({ id: root.id, label: root.name }, "followUp", params.message, signal, { wake: true });
 						return { content: [{ type: "text", text: `Agent ${label(root, agents.ids())} started.` }], details: { id: root.id, name: root.name, queued: false } };
 					}
 					const { record, queued } = agents.spawn({ name: params.name, message: params.message, cwd: params.cwd, context: params.context, model: params.model, thinkingLevel: params.thinkingLevel });
