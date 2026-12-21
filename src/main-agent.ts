@@ -6,6 +6,7 @@ import * as path from "node:path";
 import { localTime, treeMetadata } from "./agents/registry.ts";
 import { canonicalPath } from "./roots/locks.mjs";
 import { atomicWriteSync, readMains, statePaths } from "./roots/paths.mjs";
+import { hookInteractiveMode } from "./ui/hide-text.ts";
 
 export const MAIN_FLAG = "main";
 export const MESSAGE_USER_TOOL_NAME = "message_user";
@@ -46,6 +47,9 @@ export function registerMainAgent(pi: ExtensionAPI, messageUser = false): { wake
 			},
 		});
 	}
+	// In the terminal, a Session with message_user active shows the user only what it says there. Hooked before any
+	// session_start, which a reload rebuilds the transcript before.
+	if (messageUser) hookInteractiveMode();
 	let main = false;
 	const activate = () => {
 		if (!messageUser || !pi.getAllTools().some(t => t.name === MESSAGE_USER_TOOL_NAME)) return;

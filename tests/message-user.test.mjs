@@ -14,7 +14,7 @@ const { statePaths } = await import("../src/roots/paths.mjs");
 const childContexts = [];
 
 /** A Session with `messageUser` as given, the main Agent's when `main`, whose model calls message_user once. */
-async function start({ messageUser, main, excludeTools }) {
+async function start({ messageUser, main, excludeTools, mode = "print" }) {
 	writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ "pi-agents": { messageUser } }));
 	const cwd = mkdtempSync(join(agentDir, "cwd-"));
 	const sessionManager = pi.SessionManager.create(cwd, join(cwd, "sessions"));
@@ -27,7 +27,7 @@ async function start({ messageUser, main, excludeTools }) {
 		: ai.fauxAssistantMessage(ai.fauxToolCall("message_user", { text: "It is done." }));
 	const session = await createSession({ cwd, route, extensions: [EXTENSION], sessionManager, ...(excludeTools && { excludeTools }) });
 	// Older Pi starts extensions again on a reload only with a binding such as onError.
-	await session.bindExtensions({ mode: "print", onError: () => {} });
+	await session.bindExtensions({ mode, onError: () => {} });
 	return session;
 }
 
@@ -111,5 +111,32 @@ test("message_user's reply sits in the terminal as an answer does, a blank line 
 	marked.updateResult({ content: [], details: { toUser: { text: "It is done." } }, isError: false });
 	assert.ok(marked.render(60).some((line) => line.includes("\x1b]133;A\x07")));
 	assert.deepEqual([...told("First."), ...told("Second.")], [...answer("First."), ...answer("Second.")]);
+	await closeSession(session);
+});
+
+test("in the terminal, a main Agent's Session with message_user hides its other text, through a reload and its shutdown, and no other does", async () => {
+	const { wrapChat } = await import("../src/ui/hide-text.ts");
+	const { AssistantMessageComponent } = await import("@earendil-works/pi-coding-agent");
+	const { Container } = await import("@earendil-works/pi-tui");
+	const hides = (session) => {
+		const chat = new Container(), step = new AssistantMessageComponent(undefined, false, undefined, "Thinking...", 1);
+		step.updateContent({ role: "assistant", content: [{ type: "text", text: "Internal note" }], stopReason: "stop", timestamp: 0 });
+		chat.addChild(step);
+		wrapChat({ chatContainer: chat, session });
+		return !chat.render(80).join("").includes("Internal note");
+	};
+	const session = await start({ messageUser: true, main: true, mode: "tui" });
+	assert.ok(hides(session));
+	// A reload's shutdown, and the reload, keep it hidden.
+	await session.extensionRunner.emit({ type: "session_shutdown", reason: "reload" });
+	assert.ok(hides(session));
+	await session.reload();
+	assert.ok(hides(session));
+	for (const options of [{ messageUser: true, main: false, mode: "tui" }, { messageUser: false, main: true, mode: "tui" }]) {
+		const other = await start(options);
+		assert.ok(!hides(other), JSON.stringify(options));
+		await closeSession(other);
+		assert.ok(hides(session), JSON.stringify(options));
+	}
 	await closeSession(session);
 });

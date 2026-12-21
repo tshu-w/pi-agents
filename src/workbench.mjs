@@ -83,7 +83,9 @@ export function conversation({ tui: T, pi, themes }, messages, { outputPad, work
       if (hasText(m) && (!FAILED.includes(m.stopReason) || hasLaterAssistant[i])) texts.push(i);
     }
   }
-  const current = working && !ended ? last : (finish(), undefined);
+  const current = working && !ended ? last : undefined;
+  // With toUser, the running turn's texts fold too: the user reads only what message_user said.
+  if (!current || toUser) finish();
   let turn = starts.get(0) ?? first, timed = false, steps = 0, retries = 0, notes = false, custom = false, tools = [], told = [];
 
   const rule = (head, retry = '', names = []) => {
@@ -105,7 +107,8 @@ export function conversation({ tui: T, pi, themes }, messages, { outputPad, work
     if (!timed && turn !== current && turn.start !== undefined && turn.end !== undefined) head = [`Worked for ${fmtDuration(turn.end - turn.start)}`, head].filter(Boolean).join(', ');
     timed = true;
     const retry = retries ? theme.fg('muted', head ? ', ' : '') + theme.fg('warning', `${retries} ${retries > 1 ? 'retries' : 'retry'}`) : '';
-    rule(head, retry, [...new Set(tools), ...(custom ? ['messages'] : [])]);
+    const names = [...new Set(tools), ...(custom ? ['messages'] : [])];
+    if (head || retry || names.length) rule(head, retry, names);
     steps = retries = 0; notes = custom = false; tools = [];
   };
   const endTurn = () => { fold(); for (const c of told) view.addChild(c); told = []; };
@@ -115,7 +118,7 @@ export function conversation({ tui: T, pi, themes }, messages, { outputPad, work
     if (starts.has(i)) { endTurn(); turn = starts.get(i); timed = false; }
     if (isUser(m)) { view.addChild(new T.Spacer(1)); view.addChild(new pi.UserMessageComponent(textOf(m.content).trim(), markdown, outputPad)); }
     else if (m.role === 'assistant') {
-      const content = m.content.filter(p => p.type === 'text' && p.text.trim());
+      const content = toUser ? [] : m.content.filter(p => p.type === 'text' && p.text.trim());
       const failed = FAILED.includes(m.stopReason), retried = failed && hasLaterAssistant[i];
       const calls = m.content.flatMap(p => p.type === 'toolCall' && !(toUser && p.name === 'message_user') ? [p.name] : []);
       if (folded.has(i)) notes = true;

@@ -80,3 +80,22 @@ test("with toUser, what message_user said sits after the rule as an answer does,
 	const two = lines([user("Question", 0), reply([call("bash")], 1000), reply([call("message_user")], 2000), told("First.", 3000, "First."), reply([call("message_user")], 4000), told("Second.", 4500, "Second."), reply([text("Record")], 5000, "stop")], { toUser: true });
 	assert.deepEqual(two.slice(two.indexOf("First.".padStart(7)), two.indexOf("Second.".padStart(8)) + 1), [" First.", "", " Second."]);
 });
+
+test("with toUser, a running turn shows no text and a failure that was not retried shows its error alone", () => {
+	const running = show([
+		user("Question", 0),
+		reply([text("Looking"), call("bash")], 1000),
+		reply([call("message_user")], 2000),
+		told("Halfway there.", 3000),
+		reply([text("Still looking"), call("read")], 4000),
+	], { working: true, toUser: true });
+	assert.match(running, /Question\s+─── 2 steps: bash, read ───\s+Halfway there\.\s*$/);
+	assert.doesNotMatch(running, /Looking|Still looking/);
+	// A running turn of only text and message_user draws no empty rule.
+	const quiet = show([user("Question", 0), reply([text("Aside"), call("message_user")], 1000), told("On it.", 2000)], { working: true, toUser: true });
+	assert.match(quiet, /Question\s+On it\.\s*$/);
+	assert.doesNotMatch(quiet, /───|Aside/);
+	const failed = show([user("Question", 0), reply([text("Partial answer")], 1000, "error")].map((m, i) => i ? { ...m, errorMessage: "Overloaded" } : m), { working: false, toUser: true });
+	assert.match(failed, /Question\s+Error: Overloaded\s*$/);
+	assert.doesNotMatch(failed, /Partial answer/);
+});
