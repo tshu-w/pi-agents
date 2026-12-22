@@ -35,16 +35,17 @@ const PROBE = fileURLToPath(new URL('./pi-probe.mjs', import.meta.url));
 
 /**
  * Pi's package directory: the package the executable is part of, as npm links it, or else the one Pi reports when run.
- * With `remember`, a file keeps Pi's answer for the executable until that package is gone or a session of another Pi
- * has started since the answer (`notePiPackage`).
+ * With `remember`, a directory keeps Pi's answer for the executable for a day, until that package is gone, or until a
+ * session of another Pi has started since the answer (`notePiPackage`).
  */
 export function piPackage(executable, env = process.env, { override = true, remember } = {}) {
   const real = realpathSync(executable);
   let found = packageOf(real);
   // Pi's own override of its package directory (`pi --help`), when it names a built package.
   if (!found && override && env.PI_PACKAGE_DIR && isBuilt(env.PI_PACKAGE_DIR)) found = realpathSync(env.PI_PACKAGE_DIR);
-  const known = remember && !found ? readJson(remember) : undefined, entry = known?.found?.[real];
-  if (entry && isBuilt(entry.dir) && (known.seen?.id === entry.seen || known.seen.dir === entry.dir)) return entry.dir;
+  const seen = remember && !found ? readJson(join(remember, 'seen.json')) : undefined;
+  const entry = seen && readJson(join(remember, 'found.json'))[real];
+  if (entry && Date.now() - entry.at < DAY && isBuilt(entry.dir) && (seen.id === entry.seen || seen.dir === entry.dir)) return entry.dir;
   if (!found) {
     // A script that starts Pi (Homebrew, the official installer, Nix, or the user's own) says nothing of where Pi is.
     // It runs where pd runs, for launchers that pick Pi by directory, with an agent directory of its own; Pi still
@@ -57,17 +58,18 @@ export function piPackage(executable, env = process.env, { override = true, reme
     if (script && existsSync(script)) found = packageOf(realpathSync(script));
   }
   if (!found) throw new Error(`Cannot find Pi from ${executable}. Check that "${executable} --version" works.`);
-  // Read again: sessions may have noted themselves while pi ran. The answer keeps the note it was asked under.
-  if (known) try { const now = readJson(remember); atomicWriteSync(remember, JSON.stringify({ ...now, found: { ...now.found, [real]: { dir: found, seen: known.seen?.id } } })); } catch {}
+  // The answer keeps the note it was asked under, so a session that started while pi ran asks again.
+  if (seen) try { const file = join(remember, 'found.json'); atomicWriteSync(file, JSON.stringify({ ...readJson(file), [real]: { dir: found, seen: seen.id, at: Date.now() } })); } catch {}
   return found;
 }
 
 /** Records that a session of the Pi in `dir` started, so that answers remembered for another Pi are asked again. */
-export function notePiPackage(file, dir) {
-  const known = readJson(file);
-  if (known.seen?.dir !== dir) try { atomicWriteSync(file, JSON.stringify({ ...known, seen: { dir, id: randomUUID() } })); } catch {}
+export function notePiPackage(remember, dir) {
+  const file = join(remember, 'seen.json');
+  if (readJson(file).dir !== dir) try { atomicWriteSync(file, JSON.stringify({ dir, id: randomUUID() })); } catch {}
 }
 
+const DAY = 86_400_000;
 const isBuilt = dir => isPackage(dir) && existsSync(join(dir, 'dist/cli/args.js'));
 
 function readJson(file) {

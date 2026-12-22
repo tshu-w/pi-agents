@@ -13,7 +13,7 @@
 
 ### Fixed
 
-- `pd` finds Pi when `pi` on PATH is a script that starts it, as with the official installer, Nix, or a user's own wrapper, at once when `PI_PACKAGE_DIR` names Pi's package; it remembers Pi's answer until that package is gone or a session of another Pi has started.
+- `pd` finds Pi when `pi` on PATH is a script that starts it, as with the official installer, Nix, or a user's own wrapper, at once when `PI_PACKAGE_DIR` names Pi's package; it remembers Pi's answer for a day, until that package is gone, or until a session of another Pi has started.
 
 ## [0.8.1] - 2026-12-16
 

@@ -40,7 +40,7 @@ export function createRootRuntime(pi: ExtensionAPI, hooks: RootHooks) {
 	// Taken at start: if an update removes it later, the daemon sees it gone and finds pi on PATH.
 	const ownCli = runningCli();
 	// pd asks a script that starts Pi again once a session of another Pi has started.
-	if (ownCli) notePiPackage(join(paths.state, "pi.json"), packageOf(ownCli));
+	if (ownCli) notePiPackage(join(paths.state, "pi"), packageOf(ownCli));
 
 	function availabilityError(): string | undefined {
 		const ctx = active!;
