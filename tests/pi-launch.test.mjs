@@ -84,3 +84,13 @@ test('pi is found whichever way it is installed', { timeout: 120_000 }, t => {
     assert.equal(realpathSync(piPackage(pi, env)), realpathSync(PI_PACKAGE), pi);
   }
 });
+
+test('PI_PACKAGE_DIR names Pi without running pi', t => {
+  const dir = realpathSync(mkdtempSync('/tmp/pa-pkgdir-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // Running it would fail: the package comes from the variable alone.
+  const pi = join(dir, 'pi');
+  writeFileSync(pi, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  assert.equal(piPackage(pi, { ...process.env, PI_PACKAGE_DIR: PI_PACKAGE }), realpathSync(PI_PACKAGE));
+  assert.throws(() => piPackage(pi, { ...process.env, PI_PACKAGE_DIR: dir }), /Cannot find/, 'a directory without the package is not taken');
+});

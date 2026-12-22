@@ -34,6 +34,8 @@ const PROBE = fileURLToPath(new URL('./pi-probe.mjs', import.meta.url));
 export function piPackage(executable, env = process.env) {
   const real = realpathSync(executable);
   let found = packageOf(real);
+  // Pi's own override of its package directory (`pi --help`), when it names the package.
+  if (!found && env.PI_PACKAGE_DIR && isPackage(env.PI_PACKAGE_DIR)) found = realpathSync(env.PI_PACKAGE_DIR);
   if (!found) {
     // A script that starts Pi (Homebrew, the official installer, Nix, or the user's own) says nothing of where Pi is.
     // It runs where pd runs, for launchers that pick Pi by directory, with an agent directory of its own; Pi still
