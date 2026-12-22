@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { deliveredIds, MESSAGE_TYPE, modelLabel, trackTreeWork, treeMetadata } from "../agents/registry.ts";
 import { sendViaDaemon } from "../daemon/client.mjs";
-import { piLaunch } from "../pi.mjs";
+import { executableOnPath } from "../pi.mjs";
 import { rootSnapshot } from "./discovery.mjs";
 import { readMailbox, updateMailbox } from "./mailbox.ts";
 import { fault, prepareDirectory, sessionDir as resolveSessionDir, statePaths } from "./paths.mjs";
@@ -37,7 +37,6 @@ export function createRootRuntime(pi: ExtensionAPI, hooks: RootHooks) {
 	const paths = statePaths(), sessionDir = resolveSessionDir(), rpc = createRpc();
 	let active: ExtensionContext | undefined, server: Awaited<ReturnType<typeof listen>> | undefined;
 	let ready = false, seen = new Set<string>(), redelivered: Promise<void> = Promise.resolve();
-	let launch: { command: string; args: string[] } | undefined;
 
 	function availabilityError(): string | undefined {
 		const ctx = active!;
@@ -154,10 +153,10 @@ export function createRootRuntime(pi: ExtensionAPI, hooks: RootHooks) {
 				}
 				const ext = pi.getAllTools().find(t => t.name === "agent")!.sourceInfo.path;
 				const env = Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => e[1] !== undefined));
-				// Finding pi on PATH may run it; the daemon finds it again if this one is gone when it launches.
+				// A woken root runs this Pi; the daemon finds pi on PATH if it is gone by then.
 				const dir = getPackageDir(), bundled = join(dir, "dist/bundle/cli.js");
-				launch ??= piLaunch(existsSync(bundled) ? bundled : join(dir, "dist/cli.js"), ["-e", ext], env);
-				return sendViaDaemon(paths, message, { sessionDir, launch: { ...launch, env }, signal });
+				const launch = { command: executableOnPath("node", process.execPath, env), args: [existsSync(bundled) ? bundled : join(dir, "dist/cli.js"), "-e", ext], env };
+				return sendViaDaemon(paths, message, { sessionDir, launch, signal });
 			};
 			let resent = false;
 			try {

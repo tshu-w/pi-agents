@@ -36,7 +36,8 @@ export function piPackage(executable, env = process.env) {
   let found = packageOf(real);
   if (!found) {
     // A script that starts Pi (Homebrew, the official installer, Nix, or the user's own) says nothing of where Pi is.
-    // It runs where pd runs, with an agent directory of its own so that nothing of the user's is loaded or migrated.
+    // It runs where pd runs, for launchers that pick Pi by directory, with an agent directory of its own; Pi still
+    // migrates a legacy project layout there, as its next run there would.
     const agentDir = mkdtempSync(join(tmpdir(), 'pi-agents-probe-'));
     let out = '';
     try { out = execFileSync(executable, ['--no-extensions', '-e', PROBE, '--help'], { env: { ...env, PI_OFFLINE: '1', PI_CODING_AGENT_DIR: agentDir }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 30_000 }); }
