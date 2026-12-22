@@ -105,10 +105,11 @@ export function createRootRuntime(pi: ExtensionAPI, hooks: RootHooks) {
 		redelivered = new Promise(r => setTimeout(r)).then(async () => {
 			if (!ready || availabilityError()) return;
 			// Notes and steers from one sender that wait together go in as one; each followUp on its own, in order. After a
-			// followUp, which waits for the turn the first message starts, later ones queue behind it as followUps too.
+			// followUp, which waits for the turn the first message starts, later steers queue behind it as followUps; notes stay
+			// notes, which start no turn.
 			let task = false, batch: RootMessage[] = [];
 			const deliver = async (msgs: RootMessage[]) => {
-				if (task) msgs = msgs.map(m => ({ ...m, deliverAs: "followUp" }));
+				if (task) msgs = msgs.map(m => m.deliverAs === "steer" ? { ...m, deliverAs: "followUp" } : m);
 				try { await receive(msgs.length === 1 ? msgs[0]! : msgs); }
 				catch (e) { console.warn(`[pi-agents] redelivery of message ${msgs.map(m => m.id).join(", ")} failed: ${e instanceof Error ? e.message : String(e)}`); }
 			};

@@ -64,7 +64,8 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			rememberRoots((await roots.roots()).map(r => r.id));
 			if (!node) return;
 			const ids = visibleIds(node.scopeId, true), queued = delivery === "followUp" && !node.stopped && node.busy();
-			const text = msgs.map(m => messageText(m.sender!, false, m.deliverAs ?? "followUp", m.body, ids)).join("\n\n");
+			// One sender's messages taken together read as one message from it.
+			const text = messageText(msg.sender!, false, delivery, msgs.map(m => m.body).join("\n\n"), ids);
 			node.receive(text, delivery, Array.isArray(received) ? msgs.map(m => m.id) : msg.id, sender(msg.sender!, ids));
 			return queued;
 		},

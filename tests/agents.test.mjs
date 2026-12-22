@@ -258,15 +258,17 @@ test("a root loaded again takes the notes and steers waiting for it in one turn,
 	await root.close();
 	// In the default settings, which take steering messages one at a time.
 	const message = (name, deliverAs, extra = {}) => ({ id: name, sender: { id: "01sender", name: "sender" }, recipient: id, body: name, deliverAs, ...extra });
-	// Another sender's message goes on its own; after a followUp, the rest queue behind it in order.
+	// Another sender's message goes on its own; after a followUp, steers queue behind it in order, and a note stays a note.
 	const other = { sender: { id: "01other", name: "other" } };
-	updateMailbox(id, (m) => { m.inbox.push(message("s1", "steer"), message("w1", "write"), message("s2", "steer"), message("s4", "steer", other), message("f1", "followUp"), message("s3", "steer"), message("f2", "followUp")); });
+	updateMailbox(id, (m) => { m.inbox.push(message("s1", "steer"), message("w1", "write"), message("s2", "steer"), message("s4", "steer", other), message("f1", "followUp"), message("s3", "steer"), message("f2", "followUp"), message("w3", "write")); });
 	const reopened = await startRoot({}, file);
 	await until(() => readMailbox(id).inbox.length === 0, "the inbox taken in");
 	await reopened.session.waitForIdle();
 	const delivered = reopened.session.messages.filter((m) => m.role === "custom" && m.customType === "pi-agents" && !m.details.results).map((m) => textOf(m.content).match(/\n(s\d|w\d|f\d)\n/g).map((x) => x.trim()));
-	assert.deepEqual(delivered, [["s1", "w1", "s2"], ["s4"], ["f1"], ["s3"], ["f2"]]);
-	// One model call for the first three, one for the other sender's steer in that turn, then one each.
+	// The note goes in at once, without a turn of its own.
+	assert.deepEqual(delivered.filter((d) => d[0] !== "w3"), [["s1", "w1", "s2"], ["s4"], ["f1"], ["s3"], ["f2"]]);
+	assert.ok(delivered.some((d) => d.join() === "w3"));
+	// One model call for the first three, one for the other sender's steer in that turn, then one each, none for the note.
 	assert.equal(reopened.state.rootMessages.length, 5);
 	await reopened.close();
 });
