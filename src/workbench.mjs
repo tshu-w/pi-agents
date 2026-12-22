@@ -8,7 +8,6 @@ import { styleText } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { ensureDaemon, sendViaDaemon } from './daemon/client.mjs';
 import { alive, attach, detachMatcher, drain, listHosts, settledHosts, startHost } from './host/client.mjs';
-import { piPackage } from './pi.mjs';
 import { canonicalPath } from './roots/locks.mjs';
 import { readJsonSync, textOf } from './roots/paths.mjs';
 import { openStream } from './roots/transport.mjs';
@@ -23,8 +22,9 @@ const GROUPS = [
   ['completed', 'Completed', 'Sessions with nothing new for you'],
 ];
 
-export async function loadPi(executable) {
-  const root = piPackage(executable), load = p => import(pathToFileURL(p).href);
+/** Pi's modules from its package directory. */
+export async function loadPi(root) {
+  const load = p => import(pathToFileURL(p).href);
   const [tui, pi, themes, themeController, keys, logo, hints] = await Promise.all([
     load(createRequire(join(root, 'package.json')).resolve('@earendil-works/pi-tui')),
     load(join(root, 'dist/index.js')),
@@ -143,8 +143,8 @@ const labelOf = s => s.name || s.title || s.id.slice(0, 8);
 const named = s => `"${labelOf(s)}"`;
 const stateOf = s => (s.attention || s.status === 'blocked') ? 'attention' : (s.status === 'working' || s.agents > 0) ? 'working' : 'completed';
 
-export async function workbench({ pi: executable, paths, sessionDir }) {
-  const modules = await loadPi(executable);
+export async function workbench({ pi: executable, root: piRoot, paths, sessionDir }) {
+  const modules = await loadPi(piRoot);
   const { tui: T, pi, themes, themeController, keys, logo, hints } = modules, { theme } = themes;
   const agentDir = pi.getAgentDir(), settings = pi.SettingsManager.create(process.cwd(), agentDir);
   let messageUser = false;

@@ -1,11 +1,11 @@
 import "./isolated.mjs";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import { stripVTControlCharacters } from "node:util";
 import { conversation, loadPi } from "../src/workbench.mjs";
+import { PI_PACKAGE } from "./pi.mjs";
 
-const modules = await loadPi(execFileSync("which", ["pi"], { encoding: "utf8" }).trim());
+const modules = await loadPi(PI_PACKAGE);
 modules.themes.initTheme("dark");
 
 const user = (text, timestamp) => ({ role: "user", content: text, timestamp });

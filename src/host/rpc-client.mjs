@@ -1,7 +1,6 @@
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
-import { piPackage } from '../pi.mjs';
 import { fault, PROGRAM_MESSAGE, runOutput } from '../roots/paths.mjs';
 import { readSessionHeader, readSessionId } from '../roots/guard.mjs';
 import { isLocked, lockKeys, SessionOccupiedError } from '../roots/locks.mjs';
@@ -65,8 +64,8 @@ async function startupPrompts(dist, parsed, stdinContent) {
   return [...(initialMessage ? [{ message: initialMessage, images: initialImages }] : []), ...parsed.messages.map(message => ({ message }))];
 }
 
-export async function runHeadless({ pi, paths, args, mode, findRunning, warnIgnored }) {
-  const dist = file => import(pathToFileURL(`${piPackage(pi)}/dist/${file}`).href);
+export async function runHeadless({ pi, root, paths, args, mode, findRunning, warnIgnored }) {
+  const dist = file => import(pathToFileURL(`${root}/dist/${file}`).href);
   const { parseArgs } = await dist('cli/args.js');
   const parsed = parseArgs(args);
   if (mode === 'rpc' && parsed.fileArgs.length) { process.stderr.write('Error: @file arguments are not supported in RPC mode\n'); process.exit(1); }
@@ -120,8 +119,8 @@ export async function runHeadless({ pi, paths, args, mode, findRunning, warnIgno
   catch (e) { process.stderr.write(`${e.message}\n`); process.exit(1); }
 }
 
-export async function startupMessages({ pi, paths, args, running, warnIgnored }) {
-  const dist = file => import(pathToFileURL(`${piPackage(pi)}/dist/${file}`).href);
+export async function startupMessages({ pi, root, paths, args, running, warnIgnored }) {
+  const dist = file => import(pathToFileURL(`${root}/dist/${file}`).href);
   const { parseArgs } = await dist('cli/args.js');
   warnIgnored(withoutPrompts(parseArgs, args));
   const prompts = await startupPrompts(dist, parseArgs(args));

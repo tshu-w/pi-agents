@@ -20,7 +20,7 @@ const real = findExecutableOnPath('pi');
 if (!real) { process.stderr.write(`${error('pd needs Pi: install it so that pi is on PATH.')}\n`); process.exit(1); }
 
 let args = process.argv.slice(2);
-const paths = statePaths(), dist = f => import(pathToFileURL(join(piPackage(real), 'dist', f)).href);
+const root = piPackage(real), paths = statePaths(), dist = f => import(pathToFileURL(join(root, 'dist', f)).href);
 const { parseArgs } = await dist('cli/args.js');
 const { ENV_SESSION_DIR, getAgentDir } = await dist('config.js');
 let parsed = parseArgs(args);
@@ -51,7 +51,7 @@ async function runningTarget() {
 }
 
 async function attachAndReport(socket, send) {
-  const tui = await import(pathToFileURL(createRequire(join(piPackage(real), 'package.json')).resolve('@earendil-works/pi-tui')).href);
+  const tui = await import(pathToFileURL(createRequire(join(root, 'package.json')).resolve('@earendil-works/pi-tui')).href);
   const { KeybindingsManager } = await dist('core/keybindings.js');
   let sent;
   const result = await attach(socket, { isDetach: detachMatcher(tui, KeybindingsManager.create(getAgentDir())), onAttach: () => { sent = send?.(); } });
@@ -114,17 +114,17 @@ if (args[0] === 'attach' && interactive) {
   const socket = await startHost(paths, { pi: real, args: ['--session', roots[0].sessionFile], cwd: roots[0].cwd, cols: process.stdout.columns, rows: process.stdout.rows, waitForTerminal: true });
   await attachAndReport(socket);
 } else if (args[0] === 'agents' && interactive) {
-  await (await import('../src/workbench.mjs')).workbench({ pi: real, paths, sessionDir: sessionDir() });
+  await (await import('../src/workbench.mjs')).workbench({ pi: real, root, paths, sessionDir: sessionDir() });
   process.exit(0);
 } else if (COMMANDS.has(args[0]) || parsed.help || parsed.version || parsed.export !== undefined || parsed.listModels !== undefined || parsed.noSession) {
   const child = spawn(real, args, { stdio: 'inherit' });
   process.on('SIGINT', () => {});
   child.on('exit', (code, signal) => signal ? (process.removeAllListeners(signal), process.kill(process.pid, signal)) : process.exit(code));
 } else if (headlessMode) {
-  await (await import('../src/host/rpc-client.mjs')).runHeadless({ pi: real, paths, args, mode: headlessMode, findRunning: runningTarget, warnIgnored });
+  await (await import('../src/host/rpc-client.mjs')).runHeadless({ pi: real, root, paths, args, mode: headlessMode, findRunning: runningTarget, warnIgnored });
 } else {
   const running = await runningTarget();
-  const send = running ? await (await import('../src/host/rpc-client.mjs')).startupMessages({ pi: real, paths, args, running, warnIgnored }) : undefined;
+  const send = running ? await (await import('../src/host/rpc-client.mjs')).startupMessages({ pi: real, root, paths, args, running, warnIgnored }) : undefined;
   const socket = running?.socket ?? await startHost(paths, { pi: real, args, cwd: process.cwd(), cols: process.stdout.columns, rows: process.stdout.rows, waitForTerminal: true });
   await attachAndReport(socket, send);
 }

@@ -1,9 +1,12 @@
 import "./isolated.mjs";
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { executableOnPath, findExecutableOnPath, piLaunch } from '../src/pi.mjs';
+import { executableOnPath, findExecutableOnPath, piLaunch, piPackage } from '../src/pi.mjs';
+import { PI_PACKAGE } from './pi.mjs';
+
+const PACKAGE = '@earendil-works/pi-coding-agent';
 
 test('launches keep matching PATH entries and recover after their old targets disappear', t => {
   const dir = mkdtempSync('/tmp/pa-launch-');
@@ -48,4 +51,36 @@ test('a directory on PATH named like the program is skipped', t => {
   assert.equal(findExecutableOnPath('node', { PATH: [first, second].join(':') }), join(second, 'node'));
   assert.equal(findExecutableOnPath('node', { PATH: '' }), undefined);
   assert.equal(executableOnPath('node', join(dir, 'gone'), { PATH: [first, second].join(':') }), join(second, 'node'));
+});
+
+// Each install as it lands on disk, with the Pi under test as its package: the official installer's launcher
+// (tests/fixtures/managed-launcher.sh, from https://pi.dev/install.sh), Nix's makeWrapper script
+// (nix/package.nix), and a user's own script that runs a copy of Node.
+test('pi is found whichever way it is installed', { timeout: 120_000 }, t => {
+  const dir = realpathSync(mkdtempSync('/tmp/pa-installs-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bin = JSON.parse(readFileSync(join(PI_PACKAGE, 'package.json'), 'utf8')).bin.pi;
+  const node = JSON.stringify(process.execPath);
+  const place = (root) => { mkdirSync(dirname(root), { recursive: true }); symlinkSync(PI_PACKAGE, root); return join(root, bin); };
+  const script = (file, text) => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, text, { mode: 0o755 }); return file; };
+
+  const agent = join(dir, 'home/.pi/agent'), release = join(agent, 'install/releases/9.9.9/node_modules');
+  const managedCli = place(join(release, PACKAGE));
+  mkdirSync(join(release, '.bin'));
+  symlinkSync(managedCli, join(release, '.bin/pi'));
+  writeFileSync(join(agent, 'install/current-version'), '9.9.9\n');
+  script(join(agent, 'bin/pi'), readFileSync(new URL('./fixtures/managed-launcher.sh', import.meta.url), 'utf8'));
+  mkdirSync(join(dir, 'home/.local/bin'), { recursive: true });
+  symlinkSync(join(agent, 'bin/pi'), join(dir, 'home/.local/bin/pi'));
+
+  const out = join(dir, 'nix/store/0000-pi-9.9.9');
+  const nixCli = place(join(out, 'lib/pi/node_modules', PACKAGE));
+  script(join(out, 'bin/pi'), `#!/bin/sh -e\nexec ${node} ${JSON.stringify(nixCli)} "$@"\n`);
+
+  const own = script(join(dir, 'dotfiles/bin/pi'), `#!/bin/sh\nexec ${node} ${JSON.stringify(join(PI_PACKAGE, bin))} "$@"\n`);
+
+  const env = { ...process.env, PATH: `${dirname(process.execPath)}:/usr/bin:/bin` };
+  for (const pi of [join(dir, 'home/.local/bin/pi'), join(out, 'bin/pi'), own]) {
+    assert.equal(realpathSync(piPackage(pi, env)), realpathSync(PI_PACKAGE), pi);
+  }
 });

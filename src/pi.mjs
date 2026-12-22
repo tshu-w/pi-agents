@@ -1,5 +1,8 @@
 import { accessSync, constants, existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const PACKAGE = '@earendil-works/pi-coding-agent';
 
@@ -15,7 +18,7 @@ export function findExecutableOnPath(name, env = process.env, match) {
 }
 
 export function executableOnPath(name, current, env = process.env) {
-  const id = name === 'pi' ? piPackage : realpathSync;
+  const id = name === 'pi' ? c => piPackage(c, env) : realpathSync;
   return findExecutableOnPath(name, env, existsSync(current) ? c => id(c) === id(current) : undefined) ?? current;
 }
 
@@ -25,12 +28,28 @@ export function piLaunch(cli, args, env = process.env) {
   return { command: executableOnPath('node', process.execPath, env), args: [cli, ...args] };
 }
 
-export function piPackage(executable) {
-  for (let dir = dirname(realpathSync(executable)); ; dir = dirname(dir)) {
-    for (const c of [dir, join(dir, 'lib/node_modules', PACKAGE), join(dir, 'libexec/lib/node_modules', PACKAGE)]) {
-      try { if (JSON.parse(readFileSync(join(c, 'package.json'), 'utf8')).name === PACKAGE) return c; }
-      catch (e) { if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') throw e; }
-    }
-    if (dirname(dir) === dir) throw new Error(`Cannot find ${PACKAGE} from ${executable}`);
+const PROBE = fileURLToPath(new URL('./pi-probe.mjs', import.meta.url));
+
+/** Pi's package directory: the package the executable is part of, as npm links it, or else the one Pi reports when run. */
+export function piPackage(executable, env = process.env) {
+  const real = realpathSync(executable);
+  let found = packageOf(real);
+  if (!found) {
+    // A script that starts Pi (Homebrew, the official installer, Nix, or the user's own) says nothing of where Pi is.
+    let out = '';
+    try { out = execFileSync(executable, ['--no-extensions', '-e', PROBE, '--help'], { cwd: tmpdir(), env: { ...env, PI_OFFLINE: '1' }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 30_000 }); } catch {}
+    const script = out.trim().split('\n').at(-1);
+    if (script && existsSync(script)) found = packageOf(realpathSync(script));
   }
+  if (!found) throw new Error(`Cannot find ${PACKAGE} from ${executable}`);
+  return found;
+}
+
+function packageOf(file) {
+  for (let dir = dirname(file); dirname(dir) !== dir; dir = dirname(dir)) if (isPackage(dir)) return dir;
+}
+
+function isPackage(dir) {
+  try { return JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')).name === PACKAGE; }
+  catch (e) { if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') throw e; return false; }
 }
