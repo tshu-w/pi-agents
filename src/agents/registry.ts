@@ -29,7 +29,7 @@ export interface AgentNode {
 	name(): string | undefined; cwd(): string; busy(): boolean; extensionsBusy?(): boolean;
 	sessionFile(): string | undefined; conversation?(): { entries: any[]; branch: any[] }; model?(): string | undefined;
 	agents: Agents; programs?: Programs;
-	receive(text: string, delivery: Delivery, messageId?: string, sender?: Sender, notice?: Notice): void;
+	receive(text: string, delivery: Delivery, messageId?: string | string[], sender?: Sender, notice?: Notice): void;
 }
 
 export interface Entry {
@@ -191,11 +191,12 @@ export function deliver(from: { id: string; name?: string } | undefined, target:
 	return owner.agents.accept(target.id, text, delivery, { fromOwner, notice, sender: by });
 }
 
-export const customMessage = (text: string, delivery: Delivery, { messageId, user, sender: s, notice, notes }: { messageId?: string; user?: boolean; sender?: Sender; notice?: Notice; notes?: string[] } = {}) => ({
+/** `messageId`: the root message it delivers, or several delivered together as one. */
+export const customMessage = (text: string, delivery: Delivery, { messageId, user, sender: s, notice, notes }: { messageId?: string | string[]; user?: boolean; sender?: Sender; notice?: Notice; notes?: string[] } = {}) => ({
 	customType: MESSAGE_TYPE,
 	content: notice?.images?.length ? [{ type: "text" as const, text }, ...notice.images] : text,
 	display: true,
-	details: { delivery, ...(messageId && { messageId }), ...(user && { user }), ...(s && { sender: s }), ...(notice && { results: notice.results }), ...(notes?.length && { notes }) },
+	details: { delivery, ...(typeof messageId === "string" && { messageId }), ...(Array.isArray(messageId) && { messageIds: messageId }), ...(user && { user }), ...(s && { sender: s }), ...(notice && { results: notice.results }), ...(notes?.length && { notes }) },
 });
 
 export function messageParts({ content, details }: { content: string | Array<{ type: string }>; details: { user?: boolean; sender?: Sender; results?: NotifiedResult[] } }) {
@@ -206,10 +207,14 @@ export function messageParts({ content, details }: { content: string | Array<{ t
 	return { text, user: details.user, sender: details.sender, ...(notice && { notice }) };
 }
 
+/** The root messages a custom message delivered. */
+export const deliveredIds = (details: unknown): string[] => {
+	const d = details as { messageId?: unknown; messageIds?: unknown } | undefined;
+	return typeof d?.messageId === "string" ? [d.messageId] : Array.isArray(d?.messageIds) ? d.messageIds.filter((id): id is string => typeof id === "string") : [];
+};
+
 export const receivedMessageIds = (ctx: ExtensionContext): string[] =>
-	ctx.sessionManager.getEntries().flatMap(e =>
-		e.type === "custom_message" && e.customType === MESSAGE_TYPE && typeof (e.details as { messageId?: unknown })?.messageId === "string"
-			? [(e.details as { messageId: string }).messageId] : []);
+	ctx.sessionManager.getEntries().flatMap(e => e.type === "custom_message" && e.customType === MESSAGE_TYPE ? deliveredIds(e.details) : []);
 
 export function treeIdle(rootId: string): boolean {
 	if (scheduler.outstanding(rootId) !== 0) return false;

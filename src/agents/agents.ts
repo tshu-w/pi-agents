@@ -647,6 +647,9 @@ export class Agents {
 			additionalExtensionPaths: [MCP_EXTENSION_PATH, EXTENSION_PATH, "builtin:codemode", "builtin:tool_search", ...this.extensions],
 		});
 		await resourceLoader.reload();
+		// Steers that wait for its next model call go in together, whatever the user's setting: in memory alone, after the
+		// reload that reads the settings files.
+		settingsManager.applyOverrides({ steeringMode: "all" });
 		const loadErrors = resourceLoader.getExtensions().errors;
 		if (loadErrors.length) throw new Error(`Extension loading failed: ${loadErrors.map(e => `${e.path}: ${e.error}`).join("; ")}`);
 		if (!agent.prepared && !existsSync(sessionFile)) throw new Error(`Session file is missing: ${sessionFile}`);

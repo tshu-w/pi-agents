@@ -8,7 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
 import { TreeScheduler } from "../src/agents/scheduler.ts";
 import { deferred, hold, waitFor } from "../src/agents/wait.ts";
-import { readMailbox } from "../src/roots/mailbox.ts";
+import { readMailbox, updateMailbox } from "../src/roots/mailbox.ts";
 import { fixture, isolatedAgentDir, readJsonl } from "./helpers.mjs";
 
 const agentDir = isolatedAgentDir();
@@ -34,6 +34,7 @@ async function startRoot(limits = {}, sessionFile) {
 			state.rootMessages.push(last);
 			return ai.fauxAssistantMessage("noted");
 		}
+		state.agentCalls = (state.agentCalls ?? 0) + 1;
 		if (state.hold) {
 			const signal = options?.signal;
 			state.busy += 1;
@@ -250,6 +251,24 @@ test("inputs that end because their owner went offline are reported in one write
 	await reopened.close();
 });
 
+test("a root loaded again takes the notes and steers waiting for it in one turn, and each followUp and user message in its own", async () => {
+	const root = await startRoot();
+	await root.session.prompt("hello");
+	const id = root.session.sessionManager.getSessionId(), file = root.session.sessionManager.getSessionFile();
+	await root.close();
+	// In the default settings, which take steering messages one at a time.
+	const message = (name, deliverAs, extra = {}) => ({ id: name, sender: { id: "01sender", name: "sender" }, recipient: id, body: name, deliverAs, ...extra });
+	updateMailbox(id, (m) => { m.inbox.push(message("s1", "steer"), message("w1", "write"), message("s2", "steer"), message("f1", "followUp"), message("s3", "steer")); });
+	const reopened = await startRoot({}, file);
+	await until(() => readMailbox(id).inbox.length === 0, "the inbox taken in");
+	await reopened.session.waitForIdle();
+	const delivered = reopened.session.messages.filter((m) => m.role === "custom" && m.customType === "pi-agents" && !m.details.results).map((m) => textOf(m.content).match(/\n(s\d|w\d|f\d)\n/g).map((x) => x.trim()));
+	assert.deepEqual(delivered, [["s1", "w1", "s2"], ["f1"], ["s3"]]);
+	// One model call for the three, one for the followUp, one for the last steer.
+	assert.equal(reopened.state.rootMessages.length, 3);
+	await reopened.close();
+});
+
 test("a result a wait holds when its owner goes offline is reported when the owner is loaded again", async () => {
 	const root = await startRoot();
 	await root.session.prompt("hello");
@@ -426,6 +445,22 @@ test("a steer input joins the current turn and shares its notification, and a fo
 	await resultsOf(root, 2);
 	await root.session.waitForIdle();
 	assert.deepEqual((await resultsOf(root, 2)).map(([, , result]) => result), ["answer:two|seen:one,two", "answer:three|seen:one,two,three"]);
+	await root.close();
+});
+
+test("steer inputs that reach a running owned Agent go to its next model call together, whatever the user's steeringMode", async () => {
+	// The default settings, which take steering messages one at a time.
+	const root = await startRoot();
+	root.state.hold = gate();
+	await root.call({ action: "spawn", name: "worker", message: "one" });
+	await root.waitBusy(1);
+	await root.call({ action: "send", target: "worker", message: "two", deliverAs: "steer" });
+	await root.call({ action: "send", target: "worker", message: "three", deliverAs: "steer" });
+	root.state.hold.open();
+	await root.call({ action: "wait", target: "worker", timeout: 10 });
+	await root.session.waitForIdle();
+	// The first turn's call, then one for both steers.
+	assert.equal(root.state.agentCalls, 2);
 	await root.close();
 });
 

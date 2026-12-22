@@ -30,7 +30,7 @@ With `disown`, a root Agent's `spawn` starts a root Agent instead, detached in a
 
 `send` sends a message to a visible Agent by address. An ambiguous or unknown address is rejected.
 
-An input to an Agent with a turn in progress is either answered by the current turn (`steer`) or by a new turn after it (`followUp`, the default).
+An input to an Agent with a turn in progress is either answered by the current turn (`steer`) or by a new turn after it (`followUp`, the default). Steers that wait for an owned Agent's next model call go in together, whatever the user's `steeringMode`.
 
 A write is added at the recipient's next tool boundary, or at once if it is idle. A write can go to several Agents at once.
 
@@ -118,7 +118,7 @@ Create, message, and coordinate Agents
 - `thinkingLevel`: Thinking level for `spawn`: off, minimal, low, medium, high, xhigh, or max (default: the caller's level).
 - `disown`: For `spawn`, start a root Agent the caller does not own (default: false).
 - `target`: Agent ID, name, or unique ID prefix for `send`, `wait`, `read`, or `interrupt`. `wait` and `send` with `deliverAs='write'` also accept an array. When omitted for `wait`, selects all owned Agents with pending inputs.
-- `deliverAs`: Delivery for `send` (default: followUp). followUp waits until the recipient's current turn ends; steer delivers after its current tool calls, before the next model call; write delivers like steer but does not wake an idle recipient and has no result, for notes the recipient need not act on.
+- `deliverAs`: Delivery for `send` (default: followUp). followUp, for a new task: after the recipient's current turn ends, as a turn of its own. steer, to correct or add to its current work: after its current tool calls, before the next model call. write, for notes it need not act on: like steer, but does not wake an idle recipient and has no result.
 - `timeout`: Maximum seconds for `wait` (default: 300, min: 10, max: 3600). Timeout does not interrupt Agents.
 - `query`: Search query for `list`, matching ID, name, cwd, summaries, and user messages. Case-insensitive; spaces mean AND; `|` means OR.
 - `state`: State for `list`: running (processing an input), waiting (turn ended; resumes when its background work returns), queued (input awaiting a slot), or idle (nothing pending).
@@ -420,7 +420,7 @@ An owned Agent can use its owner's MCP tools, with the same exposure. They use t
 
 A delivered message enters the recipient's current branch. An offline root Agent is started in a host, detached, with its saved working directory and model and the current configuration ([HOSTS.md §4](HOSTS.md#4-attach-and-detach)).
 
-An accepted message is kept until it enters the recipient's Session. A message that may not have arrived is sent again and enters the Session once.
+An accepted message is kept until it enters the recipient's Session. A message that may not have arrived is sent again and enters the Session once. When a root Agent is loaded again, the writes and steers kept for it enter as one message, each followUp as one of its own, in the order they came.
 
 ### Extension events
 

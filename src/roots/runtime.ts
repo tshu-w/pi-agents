@@ -2,7 +2,7 @@ import { buildSessionContext, getPackageDir, hasTrustRequiringProjectResources, 
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { MESSAGE_TYPE, modelLabel, trackTreeWork, treeMetadata } from "../agents/registry.ts";
+import { deliveredIds, MESSAGE_TYPE, modelLabel, trackTreeWork, treeMetadata } from "../agents/registry.ts";
 import { sendViaDaemon } from "../daemon/client.mjs";
 import { piLaunch } from "../pi.mjs";
 import { rootSnapshot } from "./discovery.mjs";
@@ -15,7 +15,8 @@ export type RootDelivery = "followUp" | "steer" | "write";
 export interface RootMessage { id: string; sender?: { id: string; name?: string }; user?: true; recipient: string; body: string; deliverAs?: RootDelivery; }
 export interface RootEntry { id: string; name?: string; cwd: string; state: "running" | "idle"; sessionFile: string; model?: string; }
 export interface RootHooks {
-	receive(message: RootMessage): boolean | void | Promise<boolean | void>;
+	/** A message, or notes and steers delivered together. */
+	receive(message: RootMessage | RootMessage[]): boolean | void | Promise<boolean | void>;
 	treeIdle(): boolean;
 	receivedIds(ctx: ExtensionContext): Iterable<string>;
 }
@@ -56,11 +57,12 @@ export function createRootRuntime(pi: ExtensionAPI, hooks: RootHooks) {
 		};
 	}
 
-	async function receive(msg: RootMessage): Promise<boolean> {
-		seen.add(msg.id);
-		const release = trackTreeWork(msg.recipient);
+	async function receive(msg: RootMessage | RootMessage[]): Promise<boolean> {
+		const msgs = [msg].flat();
+		for (const m of msgs) seen.add(m.id);
+		const release = trackTreeWork(msgs[0]!.recipient);
 		try { return await hooks.receive(msg) === true; }
-		catch (e) { seen.delete(msg.id); throw e; }
+		catch (e) { for (const m of msgs) seen.delete(m.id); throw e; }
 		finally { release(); }
 	}
 
@@ -102,17 +104,26 @@ export function createRootRuntime(pi: ExtensionAPI, hooks: RootHooks) {
 		const id = active.sessionManager.getSessionId();
 		redelivered = new Promise(r => setTimeout(r)).then(async () => {
 			if (!ready || availabilityError()) return;
+			// Notes and steers that wait together go in as one; each followUp and user message on its own, in order.
+			const deliver = async (msg: RootMessage | RootMessage[]) => {
+				try { await receive(Array.isArray(msg) && msg.length === 1 ? msg[0]! : msg); }
+				catch (e) { console.warn(`[pi-agents] redelivery of message ${[msg].flat().map(m => m.id).join(", ")} failed: ${e instanceof Error ? e.message : String(e)}`); }
+			};
+			let batch: RootMessage[] = [];
 			for (const msg of readMailbox(id).inbox) {
 				if (!ready) return;
 				if (seen.has(msg.id)) continue;
-				try { await receive(msg); } catch (e) { console.warn(`[pi-agents] redelivery of message ${msg.id} failed: ${e instanceof Error ? e.message : String(e)}`); }
+				if (!msg.user && (msg.deliverAs === "steer" || msg.deliverAs === "write")) { batch.push(msg); continue; }
+				if (batch.length) { await deliver(batch); batch = []; if (!ready) return; }
+				await deliver(msg);
 			}
+			if (batch.length) await deliver(batch);
 			settle();
 		});
 	});
 	pi.on("message_end", ev => {
 		const m = ev.message;
-		if (m.role === "custom" && m.customType === MESSAGE_TYPE && (m.details as { messageId?: string } | undefined)?.messageId) setTimeout(settle);
+		if (m.role === "custom" && m.customType === MESSAGE_TYPE && deliveredIds(m.details).length) setTimeout(settle);
 	});
 	pi.on("agent_end", settle);
 

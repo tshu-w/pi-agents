@@ -56,13 +56,16 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	installProgramPatches(AgentSession, ExtensionRunner, piCodemode.codemodeSchema);
 	installQueuePatches(AgentSession);
 	const roots = createRootRuntime(pi, {
-		receive: async (msg) => {
-			const delivery = msg.deliverAs ?? "followUp";
+		receive: async (received) => {
+			const msgs = [received].flat(), msg = msgs[0]!;
+			// Notes and steers taken together are a steer if any is one.
+			const delivery = msgs.length > 1 ? (msgs.some(m => m.deliverAs === "steer") ? "steer" : "write") : msg.deliverAs ?? "followUp";
 			if (msg.user) return pi.sendUserMessage(msg.body, { deliverAs: delivery === "steer" ? "steer" : "followUp" });
 			rememberRoots((await roots.roots()).map(r => r.id));
 			if (!node) return;
 			const ids = visibleIds(node.scopeId, true), queued = delivery === "followUp" && !node.stopped && node.busy();
-			node.receive(messageText(msg.sender!, false, delivery, msg.body, ids), delivery, msg.id, sender(msg.sender!, ids));
+			const text = msgs.map(m => messageText(m.sender!, false, m.deliverAs ?? "followUp", m.body, ids)).join("\n\n");
+			node.receive(text, delivery, Array.isArray(received) ? msgs.map(m => m.id) : msg.id, sender(msg.sender!, ids));
 			return queued;
 		},
 		treeIdle: idle,
