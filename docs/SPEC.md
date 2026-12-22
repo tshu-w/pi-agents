@@ -420,7 +420,7 @@ An owned Agent can use its owner's MCP tools, with the same exposure. They use t
 
 A delivered message enters the recipient's current branch. An offline root Agent is started in a host, detached, with its saved working directory and model and the current configuration ([HOSTS.md §4](HOSTS.md#4-attach-and-detach)).
 
-An accepted message is kept until it enters the recipient's Session. A message that may not have arrived is sent again and enters the Session once. When a root Agent is loaded again, the writes and steers kept for it enter as one message, each followUp as one of its own, in the order they came.
+An accepted message is kept until it enters the recipient's Session. A message that may not have arrived is sent again and enters the Session once. When a root Agent is loaded again, consecutive writes and steers from one sender kept for it enter as one message, and each followUp as one of its own, in the order they came; a steer after a followUp waits behind it as a followUp, while a write goes in as any write does, so it can come before a followUp still waiting.
 
 ### Extension events
 
