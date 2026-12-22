@@ -37,6 +37,8 @@ export function createRootRuntime(pi: ExtensionAPI, hooks: RootHooks) {
 	const paths = statePaths(), sessionDir = resolveSessionDir(), rpc = createRpc();
 	let active: ExtensionContext | undefined, server: Awaited<ReturnType<typeof listen>> | undefined;
 	let ready = false, seen = new Set<string>(), redelivered: Promise<void> = Promise.resolve();
+	// Taken at start: if an update removes it later, the daemon sees it gone and finds pi on PATH.
+	const ownCli = runningCli();
 
 	function availabilityError(): string | undefined {
 		const ctx = active!;
@@ -156,7 +158,7 @@ export function createRootRuntime(pi: ExtensionAPI, hooks: RootHooks) {
 				// A woken root runs this Pi; the daemon finds pi on PATH if it is gone by then. The package the extension
 				// imports may be its own dependency, so the CLI this process runs comes first.
 				const dir = getPackageDir(), bundled = join(dir, "dist/bundle/cli.js");
-				const cli = runningCli() ?? (existsSync(bundled) ? bundled : join(dir, "dist/cli.js"));
+				const cli = ownCli ?? (existsSync(bundled) ? bundled : join(dir, "dist/cli.js"));
 				const launch = { command: executableOnPath("node", process.execPath, env), args: [cli, "-e", ext], env };
 				return sendViaDaemon(paths, message, { sessionDir, launch, signal });
 			};
