@@ -1,4 +1,4 @@
-import { accessSync, constants, existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { accessSync, constants, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
@@ -36,9 +36,12 @@ export function piPackage(executable, env = process.env) {
   let found = packageOf(real);
   if (!found) {
     // A script that starts Pi (Homebrew, the official installer, Nix, or the user's own) says nothing of where Pi is.
+    // It runs where pd runs, with an agent directory of its own so that nothing of the user's is loaded or migrated.
+    const agentDir = mkdtempSync(join(tmpdir(), 'pi-agents-probe-'));
     let out = '';
-    try { out = execFileSync(executable, ['--no-extensions', '-e', PROBE, '--help'], { cwd: tmpdir(), env: { ...env, PI_OFFLINE: '1' }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 30_000 }); } catch {}
-    const script = out.trim().split('\n').at(-1);
+    try { out = execFileSync(executable, ['--no-extensions', '-e', PROBE, '--help'], { env: { ...env, PI_OFFLINE: '1', PI_CODING_AGENT_DIR: agentDir }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 30_000 }); }
+    catch {} finally { rmSync(agentDir, { recursive: true, force: true }); }
+    const script = /^pi-agents-probe:(.+)$/m.exec(out)?.[1];
     if (script && existsSync(script)) found = packageOf(realpathSync(script));
   }
   if (!found) throw new Error(`Cannot find ${PACKAGE} from ${executable}`);
