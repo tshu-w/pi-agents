@@ -16,6 +16,7 @@ import { listen, recoverSocket, request } from '../src/roots/transport.mjs';
 
 const [sessionDir] = process.argv.slice(2);
 if (!sessionDir) throw new Error('Daemon requires the session directory');
+process.title = `pi-agents-daemon ${sessionDir}`;
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const execFileAsync = promisify(execFile);
 const codeVersion = async () => existsSync(join(ROOT, '.git'))

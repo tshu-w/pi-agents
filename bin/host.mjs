@@ -5,6 +5,7 @@ import { FRAME, frame, json, readFrames } from '../src/host/frames.mjs';
 import { prepareDirectory, statePaths } from '../src/roots/paths.mjs';
 import { listenPrivate } from '../src/roots/transport.mjs';
 
+process.title = 'pi-agents-host';
 const require = createRequire(import.meta.url);
 const pty = require('@lydell/node-pty');
 const { Terminal } = require('@xterm/headless');

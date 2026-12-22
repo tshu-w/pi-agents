@@ -15,6 +15,7 @@ import { readSessionId } from '../src/roots/guard.mjs';
 import { canonicalPath } from '../src/roots/locks.mjs';
 import { defaultSessionDir, readMains, resolvePath, sessionDir, statePaths } from '../src/roots/paths.mjs';
 
+process.title = 'pi-agents';
 const error = text => styleText('red', text, { stream: process.stderr });
 const real = findExecutableOnPath('pi');
 if (!real) { process.stderr.write(`${error('pd needs Pi: install it so that pi is on PATH.')}\n`); process.exit(1); }
