@@ -26,6 +26,7 @@ export interface PiCodemode {
 	codemodeSchema: unknown;
 	executeCodemode(toolCallId: string, input: { code: string }, signal: AbortSignal | undefined, onUpdate: AgentToolUpdateCallback<unknown> | undefined, ctx: ExtensionToolContext, options: Record<string, unknown>): Promise<AgentToolResult<unknown> & { isError?: boolean }>;
 	renderResult(result: unknown, options: unknown, theme: unknown, context: unknown): unknown;
+	toCodemodeIdentifier(name: string): string;
 }
 
 let loaded: Promise<Codemode> | undefined, workerSource: Promise<PiWorkerSource> | undefined, internals: Promise<PiCodemode> | undefined;
@@ -60,6 +61,7 @@ export function loadPiCodemode(): Promise<PiCodemode> {
 			...(section ? { createCodemodeSection: tool.createCodemodeSection, inlineBudget: defaults?.codemode?.inlineBudget ?? 0 } : { createCodemodeDescription: tool.createCodemodeDescription }),
 			codemodeSchema: tool.codemodeSchema,
 			executeCodemode: execute.executeCodemode,
+			toCodemodeIdentifier: (await loadCodemode()).toCodemodeIdentifier,
 			renderResult(...args: unknown[]) { tui.setKeybindings(getKeybindings()); return renderer.codemodeRenderers.renderResult(...args); },
 		};
 	})();

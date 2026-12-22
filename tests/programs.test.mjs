@@ -1108,3 +1108,21 @@ test("the agent and program tools give their usage guidelines once in the system
 		await root.close();
 	}
 });
+
+test("a direct call of a tool only program scripts reach says to call it from a program script", { skip: !(major > 1 || minor >= 11) && "Pi gives tools this error from 1.11.0" }, async () => {
+	const cwd = mkdtempSync(join(agentDir, "cwd-"));
+	const route = (context) => context.messages.at(-1).role === "toolResult"
+		? ai.fauxAssistantMessage("done")
+		: ai.fauxAssistantMessage(ai.fauxToolCall("mcp__echo__shout", { text: "hi" }));
+	const session = await createSession({
+		cwd, route, sessionManager: pi.SessionManager.inMemory(cwd),
+		extensionFactories: builtinExtensions("codemode", "mcp"),
+		extensions: ["builtin:codemode", "builtin:mcp", EXTENSION, fixture("mcp-extension.mjs")],
+	});
+	await session.bindExtensions({ mode: "interactive", uiContext: noopUiContext() });
+	await until(() => session.getAllTools().some((tool) => tool.name === "mcp__echo__shout"), "server connected");
+	await session.prompt("shout");
+	const result = session.messages.findLast((message) => message.role === "toolResult");
+	assert.equal(textOf(result.content), "Tool mcp__echo__shout is not available as a direct tool call: call it from a program script, as `await tools.mcp__echo__shout(args)`");
+	await closeSession(session);
+});

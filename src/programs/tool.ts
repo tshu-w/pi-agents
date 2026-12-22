@@ -114,6 +114,10 @@ export function registerProgramTools(
 		name: PROGRAM_TOOL_NAME, label: "Program", exposure: "model-only", defaultActive: false,
 		prepareLoadout: programLoadout(pi, piCodemode, PROGRAM_DESCRIPTION, AGENT_API),
 		reachesTools: (input: { action?: string; code?: unknown }) => (input.action ?? "run") === "run" ? codemodeReach({ code: input.code }) : [],
+		// From Pi 1.11, the model's direct call of a tool only scripts reach gets this in place of "Tool X not found", as codemode's.
+		...{ directCallError: (name: string, loadout: { declared: readonly { name: string }[]; callable: readonly { name: string }[] }) =>
+			loadout.declared.some(t => t.name === name) || !loadout.callable.some(t => t.name === name) ? undefined
+				: `Tool ${name} is not available as a direct tool call: call it from a program script, as \`await tools.${piCodemode.toCodemodeIdentifier(name)}(args)\`` },
 		...renderers, description: programDescription(piCodemode, PROGRAM_DESCRIPTION, AGENT_API),
 		promptSnippet: "Run JavaScript that composes tool calls and Agents",
 		promptGuidelines: [

@@ -5,6 +5,7 @@
 ### Changed
 
 - The `agent` and `program` tools add usage guidelines to the system prompt again.
+- From Pi 1.11, the model's direct call of a tool only `program` scripts reach says to call it from a program script, as codemode's does, instead of "Tool X not found".
 - `send`'s `deliverAs` says when to use each delivery. An owned Agent takes the steers waiting for its next model call together, whatever the user's `steeringMode`, and a root Agent loaded again takes consecutive writes and steers kept for it from one sender as one message; each followUp still gets a turn of its own.
 - With `messageUser`, the Pi terminal hides a main Agent's regular text, keeping thinking, errors, and tool calls, and the workbench preview hides it during a running turn too.
 
