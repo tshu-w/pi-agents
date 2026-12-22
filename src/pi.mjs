@@ -18,7 +18,9 @@ export function findExecutableOnPath(name, env = process.env, match) {
 }
 
 export function executableOnPath(name, current, env = process.env) {
-  const id = name === 'pi' ? c => piPackage(c, env) : realpathSync;
+  // Launches compare what each pi runs, which PI_PACKAGE_DIR does not say.
+  const { PI_PACKAGE_DIR: _, ...own } = env;
+  const id = name === 'pi' ? c => piPackage(c, own) : realpathSync;
   return findExecutableOnPath(name, env, existsSync(current) ? c => id(c) === id(current) : undefined) ?? current;
 }
 
@@ -34,8 +36,8 @@ const PROBE = fileURLToPath(new URL('./pi-probe.mjs', import.meta.url));
 export function piPackage(executable, env = process.env) {
   const real = realpathSync(executable);
   let found = packageOf(real);
-  // Pi's own override of its package directory (`pi --help`), when it names the package.
-  if (!found && env.PI_PACKAGE_DIR && isPackage(env.PI_PACKAGE_DIR)) found = realpathSync(env.PI_PACKAGE_DIR);
+  // Pi's own override of its package directory (`pi --help`), when it names a built package.
+  if (!found && env.PI_PACKAGE_DIR && isPackage(env.PI_PACKAGE_DIR) && existsSync(join(env.PI_PACKAGE_DIR, 'dist/cli/args.js'))) found = realpathSync(env.PI_PACKAGE_DIR);
   if (!found) {
     // A script that starts Pi (Homebrew, the official installer, Nix, or the user's own) says nothing of where Pi is.
     // It runs where pd runs, for launchers that pick Pi by directory, with an agent directory of its own; Pi still

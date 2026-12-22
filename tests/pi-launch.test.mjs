@@ -94,3 +94,12 @@ test('PI_PACKAGE_DIR names Pi without running pi', t => {
   assert.equal(piPackage(pi, { ...process.env, PI_PACKAGE_DIR: PI_PACKAGE }), realpathSync(PI_PACKAGE));
   assert.throws(() => piPackage(pi, { ...process.env, PI_PACKAGE_DIR: dir }), /Cannot find/, 'a directory without the package is not taken');
 });
+
+test('launches compare the Pi each pi runs, whatever PI_PACKAGE_DIR says', t => {
+  const dir = realpathSync(mkdtempSync('/tmp/pa-pkgdir-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const pi = join(dir, 'pi');
+  writeFileSync(pi, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  const cli = join(PI_PACKAGE, JSON.parse(readFileSync(join(PI_PACKAGE, 'package.json'), 'utf8')).bin.pi);
+  assert.equal(executableOnPath('pi', cli, { ...process.env, PATH: dir, PI_PACKAGE_DIR: PI_PACKAGE }), cli);
+});
