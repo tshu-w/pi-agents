@@ -58,8 +58,8 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	const roots = createRootRuntime(pi, {
 		receive: async (received) => {
 			const msgs = [received].flat(), msg = msgs[0]!;
-			// Notes and steers taken together are a steer if any is one.
-			const delivery = msgs.length > 1 ? (msgs.some(m => m.deliverAs === "steer") ? "steer" : "write") : msg.deliverAs ?? "followUp";
+			// Messages taken together go as the most that any of them asks: a followUp, a steer, or a write.
+			const delivery = (["followUp", "steer", "write"] as const).find(d => msgs.some(m => (m.deliverAs ?? "followUp") === d))!;
 			if (msg.user) return pi.sendUserMessage(msg.body, { deliverAs: delivery === "steer" ? "steer" : "followUp" });
 			rememberRoots((await roots.roots()).map(r => r.id));
 			if (!node) return;

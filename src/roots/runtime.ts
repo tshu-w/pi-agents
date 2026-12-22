@@ -104,18 +104,22 @@ export function createRootRuntime(pi: ExtensionAPI, hooks: RootHooks) {
 		const id = active.sessionManager.getSessionId();
 		redelivered = new Promise(r => setTimeout(r)).then(async () => {
 			if (!ready || availabilityError()) return;
-			// Notes and steers that wait together go in as one; each followUp and user message on its own, in order.
-			const deliver = async (msg: RootMessage | RootMessage[]) => {
-				try { await receive(Array.isArray(msg) && msg.length === 1 ? msg[0]! : msg); }
-				catch (e) { console.warn(`[pi-agents] redelivery of message ${[msg].flat().map(m => m.id).join(", ")} failed: ${e instanceof Error ? e.message : String(e)}`); }
+			// Notes and steers from one sender that wait together go in as one; each followUp on its own, in order. After a
+			// followUp, which waits for the turn the first message starts, later ones queue behind it as followUps too.
+			let task = false, batch: RootMessage[] = [];
+			const deliver = async (msgs: RootMessage[]) => {
+				if (task) msgs = msgs.map(m => ({ ...m, deliverAs: "followUp" }));
+				try { await receive(msgs.length === 1 ? msgs[0]! : msgs); }
+				catch (e) { console.warn(`[pi-agents] redelivery of message ${msgs.map(m => m.id).join(", ")} failed: ${e instanceof Error ? e.message : String(e)}`); }
 			};
-			let batch: RootMessage[] = [];
 			for (const msg of readMailbox(id).inbox) {
 				if (!ready) return;
 				if (seen.has(msg.id)) continue;
-				if (!msg.user && (msg.deliverAs === "steer" || msg.deliverAs === "write")) { batch.push(msg); continue; }
-				if (batch.length) { await deliver(batch); batch = []; if (!ready) return; }
-				await deliver(msg);
+				const note = !msg.user && (msg.deliverAs === "steer" || msg.deliverAs === "write");
+				if (batch.length && (!note || msg.sender?.id !== batch[0]!.sender?.id)) { await deliver(batch); batch = []; if (!ready) return; }
+				if (note) { batch.push(msg); continue; }
+				await deliver([msg]);
+				task ||= (msg.deliverAs ?? "followUp") === "followUp";
 			}
 			if (batch.length) await deliver(batch);
 			settle();
