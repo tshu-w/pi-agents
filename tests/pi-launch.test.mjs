@@ -146,3 +146,18 @@ test('pd asks a wrapper once, and again when its answer is gone or a newer Pi ha
   assert.equal(piPackage(pi, env, { remember: file }), pkg);
   assert.equal(runs(), 3);
 });
+
+test('a session of another Pi that starts while pd asks pi is not lost', { timeout: 120_000 }, t => {
+  const dir = realpathSync(mkdtempSync('/tmp/pa-remember-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'pi.json'), other = join(dir, 'other'), env = { ...process.env, PI_PACKAGE_DIR: '' };
+  mkdirSync(other);
+  const cli = join(PI_PACKAGE, JSON.parse(readFileSync(join(PI_PACKAGE, 'package.json'), 'utf8')).bin.pi);
+  const note = `import(${JSON.stringify(new URL('../src/pi.mjs', import.meta.url).href)}).then(m => m.notePiPackage(${JSON.stringify(file)}, ${JSON.stringify(other)}))`;
+  const pi = join(dir, 'pi');
+  writeFileSync(pi, `#!/bin/sh\n${JSON.stringify(process.execPath)} -e ${JSON.stringify(note).replace(/\$/g, '\\$')}\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(cli)} "$@"\n`, { mode: 0o755 });
+  piPackage(pi, env, { remember: file });
+  const known = JSON.parse(readFileSync(file, 'utf8'));
+  assert.equal(known.seen?.dir, other, 'the note made during the probe stays');
+  assert.notEqual(known.found[pi].seen, known.seen.id, 'the answer predates that session');
+});

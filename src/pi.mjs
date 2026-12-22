@@ -57,7 +57,8 @@ export function piPackage(executable, env = process.env, { override = true, reme
     if (script && existsSync(script)) found = packageOf(realpathSync(script));
   }
   if (!found) throw new Error(`Cannot find Pi from ${executable}. Check that "${executable} --version" works.`);
-  if (known) try { atomicWriteSync(remember, JSON.stringify({ ...known, found: { ...known.found, [real]: { dir: found, seen: known.seen?.id } } })); } catch {}
+  // Read again: sessions may have noted themselves while pi ran. The answer keeps the note it was asked under.
+  if (known) try { const now = readJson(remember); atomicWriteSync(remember, JSON.stringify({ ...now, found: { ...now.found, [real]: { dir: found, seen: known.seen?.id } } })); } catch {}
   return found;
 }
 
