@@ -2,7 +2,9 @@ import "./isolated.mjs";
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { executableOnPath, findExecutableOnPath, piLaunch, piPackage } from '../src/pi.mjs';
 import { PI_PACKAGE } from './pi.mjs';
 
@@ -102,4 +104,14 @@ test('launches compare the Pi each pi runs, whatever PI_PACKAGE_DIR says', t => 
   writeFileSync(pi, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
   const cli = join(PI_PACKAGE, JSON.parse(readFileSync(join(PI_PACKAGE, 'package.json'), 'utf8')).bin.pi);
   assert.equal(executableOnPath('pi', cli, { ...process.env, PATH: dir, PI_PACKAGE_DIR: PI_PACKAGE }), cli);
+});
+
+test('pd says which pi it could not find Pi from', t => {
+  const dir = realpathSync(mkdtempSync('/tmp/pa-nopi-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const pi = join(dir, 'pi');
+  writeFileSync(pi, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  const r = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/pd.mjs', import.meta.url)), '--version'], { encoding: 'utf8', env: { ...process.env, PATH: dir, PI_PACKAGE_DIR: '', NO_COLOR: '1' } });
+  assert.equal(r.status, 1);
+  assert.equal(r.stderr, `Cannot find Pi from ${pi}. Check that "${pi} --version" works.\n`);
 });

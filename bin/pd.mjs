@@ -21,7 +21,9 @@ const real = findExecutableOnPath('pi');
 if (!real) { process.stderr.write(`${error('pd needs Pi: install it so that pi is on PATH.')}\n`); process.exit(1); }
 
 let args = process.argv.slice(2);
-const root = piPackage(real), paths = statePaths(), dist = f => import(pathToFileURL(join(root, 'dist', f)).href);
+let root;
+try { root = piPackage(real); } catch (e) { process.stderr.write(`${error(e.message)}\n`); process.exit(1); }
+const paths = statePaths(), dist = f => import(pathToFileURL(join(root, 'dist', f)).href);
 const { parseArgs } = await dist('cli/args.js');
 const { ENV_SESSION_DIR, getAgentDir } = await dist('config.js');
 let parsed = parseArgs(args);

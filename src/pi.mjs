@@ -48,7 +48,7 @@ export function piPackage(executable, env = process.env, { override = true } = {
     const script = /^pi-agents-probe:(.+)$/m.exec(out)?.[1];
     if (script && existsSync(script)) found = packageOf(realpathSync(script));
   }
-  if (!found) throw new Error(`Cannot find ${PACKAGE} from ${executable}`);
+  if (!found) throw new Error(`Cannot find Pi from ${executable}. Check that "${executable} --version" works.`);
   return found;
 }
 
