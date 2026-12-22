@@ -100,6 +100,13 @@ Create, message, and coordinate Agents. `spawn` creates an Agent and sends its f
 
 Create, message, and coordinate Agents
 
+#### `promptGuidelines`
+
+- Use `agent(action='spawn', name=..., message=...)` for concrete, bounded work with a clear expected result.
+- Keep each `agent` spawn message self-contained; use `context='fork'` only when the Agent needs the caller's conversation.
+- For independent work, use `agent` to start the Agents in parallel, each with a non-overlapping responsibility.
+- Use `agent(action='wait', ...)` only when your next step or answer depends on Agent results. Use one longer wait instead of repeated short polling.
+
 #### `parameters`
 
 - `action`: Operation and applicable parameters: `spawn(name, message, cwd?, context?, model?, thinkingLevel?, disown?)`, `send(target, message, deliverAs?)`, `wait(target?, timeout?)`, `list(query?, state?, limit?, offset?)`, `read(target, limit?, offset?, entryId?)`, or `interrupt(target)`.

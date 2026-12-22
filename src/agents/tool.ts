@@ -37,6 +37,12 @@ export function registerAgentTool(
 		renderResult: (result, options, theme, context) => renderTextResult(result, options, theme, context),
 		description: `Create, message, and coordinate Agents. \`spawn\` creates an Agent and sends its first input; \`send\` sends an input or a write to a visible Agent; \`wait\` waits for owned Agents to finish; \`list\` finds visible Agents; \`read\` reads a visible Agent's conversation; \`interrupt\` stops an owned Agent's current turn and queued inputs while keeping it available. An Agent is owned by its spawner unless spawned with \`disown\`. When an owned Agent finishes an input, its owner receives a notification with the result; the Agent goes offline when its owner does. A disowned Agent is an independent root Agent that replies to its spawner with \`send\`. Owned Agents under the same root share \`${maxConcurrent}\` execution slots and a limit of \`${maxOutstanding}\` inputs that have not ended. Inputs that start a new turn queue when all slots are busy; new inputs are rejected at the input limit.`,
 		promptSnippet: "Create, message, and coordinate Agents",
+		promptGuidelines: [
+			"Use `agent(action='spawn', name=..., message=...)` for concrete, bounded work with a clear expected result.",
+			"Keep each `agent` spawn message self-contained; use `context='fork'` only when the Agent needs the caller's conversation.",
+			"For independent work, use `agent` to start the Agents in parallel, each with a non-overlapping responsibility.",
+			"Use `agent(action='wait', ...)` only when your next step or answer depends on Agent results. Use one longer wait instead of repeated short polling.",
+		],
 		parameters: Type.Object({
 			action: StringEnum(["spawn", "send", "wait", "list", "read", "interrupt"] as const, { description: "Operation and applicable parameters: `spawn(name, message, cwd?, context?, model?, thinkingLevel?, disown?)`, `send(target, message, deliverAs?)`, `wait(target?, timeout?)`, `list(query?, state?, limit?, offset?)`, `read(target, limit?, offset?, entryId?)`, or `interrupt(target)`." }),
 			name: Type.Optional(Type.String({ description: "Name of the new Agent for `spawn`; unique among the caller's Agents." })),

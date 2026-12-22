@@ -116,6 +116,11 @@ export function registerProgramTools(
 		reachesTools: (input: { action?: string; code?: unknown }) => (input.action ?? "run") === "run" ? codemodeReach({ code: input.code }) : [],
 		...renderers, description: programDescription(piCodemode, PROGRAM_DESCRIPTION, AGENT_API),
 		promptSnippet: "Run JavaScript that composes tool calls and Agents",
+		promptGuidelines: [
+			"Use `program(action='run', code=...)` to call tools or Agents several times without a model turn between the calls, for example to read many files, filter large tool output, fan out Agents, or loop until a condition holds.",
+			"In `program` scripts, use `Promise.allSettled` for independent calls. Return only what the caller needs; use `text()` for progress worth reading.",
+			"Use `background=true` for long Programs, and `program(action='wait', ...)` only when your next step or answer depends on their results.",
+		],
 		parameters: Type.Object({
 			action: StringEnum(["run", "wait", "list", "stop"] as const, { description: "Operation and applicable parameters: `run(code, background?, timeout?)`, `wait(target?, timeout?)`, `list(limit?, offset?)`, or `stop(target)`." }),
 			code: Type.Optional(Type.String({ description: "JavaScript async-function body for `run`." })),

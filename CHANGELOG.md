@@ -4,6 +4,7 @@
 
 ### Changed
 
+- The `agent` and `program` tools add usage guidelines to the system prompt again.
 - With `messageUser`, the Pi terminal hides a main Agent's regular text, keeping thinking, errors, and tool calls, and the workbench preview hides it during a running turn too.
 
 ## [0.8.1] - 2026-12-16

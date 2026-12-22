@@ -1089,3 +1089,22 @@ test("registerProgramTools forwards getPendingNamespaces through executeProgram 
 	assert.equal(seen[0], pending);
 	assert.deepEqual(seen[1], []);
 });
+
+test("the agent and program tools give their usage guidelines once in the system prompt", async () => {
+	const guidelines = [
+		"Use `agent(action='spawn', name=..., message=...)` for concrete, bounded work with a clear expected result.",
+		"Keep each `agent` spawn message self-contained; use `context='fork'` only when the Agent needs the caller's conversation.",
+		"For independent work, use `agent` to start the Agents in parallel, each with a non-overlapping responsibility.",
+		"Use `agent(action='wait', ...)` only when your next step or answer depends on Agent results. Use one longer wait instead of repeated short polling.",
+		"Use `program(action='run', code=...)` to call tools or Agents several times without a model turn between the calls, for example to read many files, filter large tool output, fan out Agents, or loop until a condition holds.",
+		"In `program` scripts, use `Promise.allSettled` for independent calls. Return only what the caller needs; use `text()` for progress worth reading.",
+		"Use `background=true` for long Programs, and `program(action='wait', ...)` only when your next step or answer depends on their results.",
+	];
+	// Before Pi 1.9.0 a tool that scripts alone call has no place for its guidelines.
+	for (const settings of major > 1 || minor >= 9 ? [{}, { codemode: { mode: "only" } }] : [{}]) {
+		const root = await startRoot({ settings });
+		await root.session.prompt("hello");
+		for (const guideline of guidelines) assert.equal(root.state.system.split(guideline).length - 1, 1, `${JSON.stringify(settings)}: ${guideline}`);
+		await root.close();
+	}
+});

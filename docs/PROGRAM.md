@@ -115,6 +115,12 @@ From Pi 1.9.0, Pi lists the tools scripts can call in the `codemode` system prom
 
 Run JavaScript that composes tool calls and Agents
 
+#### `promptGuidelines`
+
+- Use `program(action='run', code=...)` to call tools or Agents several times without a model turn between the calls, for example to read many files, filter large tool output, fan out Agents, or loop until a condition holds.
+- In `program` scripts, use `Promise.allSettled` for independent calls. Return only what the caller needs; use `text()` for progress worth reading.
+- Use `background=true` for long Programs, and `program(action='wait', ...)` only when your next step or answer depends on their results.
+
 #### `parameters`
 
 - `action`: Operation and applicable parameters: `run(code, background?, timeout?)`, `wait(target?, timeout?)`, `list(limit?, offset?)`, or `stop(target)`.
