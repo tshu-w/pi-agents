@@ -49,6 +49,12 @@ export function piPackage(executable, env = process.env) {
   return found;
 }
 
+/** The Pi CLI script this process runs, if it runs one. */
+export function runningCli() {
+  const script = process.argv[1] && existsSync(process.argv[1]) ? realpathSync(process.argv[1]) : undefined;
+  return script && packageOf(script) ? script : undefined;
+}
+
 function packageOf(file) {
   for (let dir = dirname(file); dirname(dir) !== dir; dir = dirname(dir)) if (isPackage(dir)) return dir;
 }

@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { deliveredIds, MESSAGE_TYPE, modelLabel, trackTreeWork, treeMetadata } from "../agents/registry.ts";
 import { sendViaDaemon } from "../daemon/client.mjs";
-import { executableOnPath } from "../pi.mjs";
+import { executableOnPath, runningCli } from "../pi.mjs";
 import { rootSnapshot } from "./discovery.mjs";
 import { readMailbox, updateMailbox } from "./mailbox.ts";
 import { fault, prepareDirectory, sessionDir as resolveSessionDir, statePaths } from "./paths.mjs";
@@ -153,9 +153,11 @@ export function createRootRuntime(pi: ExtensionAPI, hooks: RootHooks) {
 				}
 				const ext = pi.getAllTools().find(t => t.name === "agent")!.sourceInfo.path;
 				const env = Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => e[1] !== undefined));
-				// A woken root runs this Pi; the daemon finds pi on PATH if it is gone by then.
+				// A woken root runs this Pi; the daemon finds pi on PATH if it is gone by then. The package the extension
+				// imports may be its own dependency, so the CLI this process runs comes first.
 				const dir = getPackageDir(), bundled = join(dir, "dist/bundle/cli.js");
-				const launch = { command: executableOnPath("node", process.execPath, env), args: [existsSync(bundled) ? bundled : join(dir, "dist/cli.js"), "-e", ext], env };
+				const cli = runningCli() ?? (existsSync(bundled) ? bundled : join(dir, "dist/cli.js"));
+				const launch = { command: executableOnPath("node", process.execPath, env), args: [cli, "-e", ext], env };
 				return sendViaDaemon(paths, message, { sessionDir, launch, signal });
 			};
 			let resent = false;
