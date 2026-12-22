@@ -36,7 +36,8 @@ const PROBE = fileURLToPath(new URL('./pi-probe.mjs', import.meta.url));
 /**
  * Pi's package directory: the package the executable is part of, as npm links it, or else the one Pi reports when run.
  * With `remember`, a directory keeps Pi's answer for the executable for a day, until that package is gone, or until a
- * session of another Pi has started since the answer (`notePiPackage`).
+ * session of another Pi has started since the answer (`notePiPackage`). Answers are not kept per directory: a launcher
+ * that picks Pi by directory needs PI_PACKAGE_DIR set per project to be found right in each.
  */
 export function piPackage(executable, env = process.env, { override = true, remember } = {}) {
   const real = realpathSync(executable);
