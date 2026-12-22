@@ -22,7 +22,7 @@ if (!real) { process.stderr.write(`${error('pd needs Pi: install it so that pi i
 
 let args = process.argv.slice(2);
 let root;
-try { root = piPackage(real); } catch (e) { process.stderr.write(`${error(e.message)}\n`); process.exit(1); }
+try { root = piPackage(real, process.env, { remember: join(statePaths().state, 'pi.json') }); } catch (e) { process.stderr.write(`${error(e.message)}\n`); process.exit(1); }
 const paths = statePaths(), dist = f => import(pathToFileURL(join(root, 'dist', f)).href);
 const { parseArgs } = await dist('cli/args.js');
 const { ENV_SESSION_DIR, getAgentDir } = await dist('config.js');

@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { deliveredIds, MESSAGE_TYPE, modelLabel, trackTreeWork, treeMetadata } from "../agents/registry.ts";
 import { sendViaDaemon } from "../daemon/client.mjs";
-import { executableOnPath, runningCli } from "../pi.mjs";
+import { executableOnPath, notePiPackage, packageOf, runningCli } from "../pi.mjs";
 import { rootSnapshot } from "./discovery.mjs";
 import { readMailbox, updateMailbox } from "./mailbox.ts";
 import { fault, prepareDirectory, sessionDir as resolveSessionDir, statePaths } from "./paths.mjs";
@@ -39,6 +39,8 @@ export function createRootRuntime(pi: ExtensionAPI, hooks: RootHooks) {
 	let ready = false, seen = new Set<string>(), redelivered: Promise<void> = Promise.resolve();
 	// Taken at start: if an update removes it later, the daemon sees it gone and finds pi on PATH.
 	const ownCli = runningCli();
+	// pd asks a script that starts Pi again once a session of another Pi has started.
+	if (ownCli) notePiPackage(join(paths.state, "pi.json"), packageOf(ownCli));
 
 	function availabilityError(): string | undefined {
 		const ctx = active!;

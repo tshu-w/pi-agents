@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { executableOnPath, findExecutableOnPath, piLaunch, piPackage } from '../src/pi.mjs';
+import { executableOnPath, findExecutableOnPath, notePiPackage, piLaunch, piPackage } from '../src/pi.mjs';
 import { PI_PACKAGE } from './pi.mjs';
 
 const PACKAGE = '@earendil-works/pi-coding-agent';
@@ -114,4 +114,35 @@ test('pd says which pi it could not find Pi from', t => {
   const r = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/pd.mjs', import.meta.url)), '--version'], { encoding: 'utf8', env: { ...process.env, PATH: dir, PI_PACKAGE_DIR: '', NO_COLOR: '1' } });
   assert.equal(r.status, 1);
   assert.equal(r.stderr, `Cannot find Pi from ${pi}. Check that "${pi} --version" works.\n`);
+});
+
+// A script that starts Pi and counts its runs, as a wrapper that pd must ask.
+function countingWrapper(dir) {
+  const count = join(dir, 'count');
+  const cli = join(PI_PACKAGE, JSON.parse(readFileSync(join(PI_PACKAGE, 'package.json'), 'utf8')).bin.pi);
+  const pi = join(dir, 'pi');
+  writeFileSync(pi, `#!/bin/sh\necho run >> ${JSON.stringify(count)}\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(cli)} "$@"\n`, { mode: 0o755 });
+  return { pi, runs: () => { try { return readFileSync(count, 'utf8').split('\n').filter(Boolean).length; } catch { return 0; } } };
+}
+
+test('pd asks a wrapper once, and again when its answer is gone or a newer Pi has run', { timeout: 120_000 }, t => {
+  const dir = realpathSync(mkdtempSync('/tmp/pa-remember-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { pi, runs } = countingWrapper(dir), file = join(dir, 'pi.json'), env = { ...process.env, PI_PACKAGE_DIR: '' };
+  const pkg = realpathSync(PI_PACKAGE);
+  assert.equal(piPackage(pi, env, { remember: file }), pkg);
+  assert.equal(piPackage(pi, env, { remember: file }), pkg);
+  assert.equal(runs(), 1, 'the second start takes the remembered answer');
+  // A session of another Pi since: the wrapper may now start that one.
+  const other = join(dir, 'other');
+  mkdirSync(other);
+  notePiPackage(file, other);
+  assert.equal(piPackage(pi, env, { remember: file }), pkg);
+  assert.equal(runs(), 2);
+  assert.equal(piPackage(pi, env, { remember: file }), pkg);
+  assert.equal(runs(), 2, 'asked again, the answer is newer than the session');
+  // The remembered package removed.
+  writeFileSync(file, JSON.stringify({ found: { [pi]: { dir: join(dir, 'gone'), at: Date.now() } } }));
+  assert.equal(piPackage(pi, env, { remember: file }), pkg);
+  assert.equal(runs(), 3);
 });
