@@ -105,7 +105,9 @@ export function registerProgramTools(
 			const self = requireNode(current), owner = self.ownerId === undefined ? undefined : nodes.get(self.ownerId);
 			if (!owner) throw new Error("No current input asks for a result.");
 			owner.agents.submit(self.id, params.value);
-			return { content: [{ type: "text", text: "Result submitted." }], details: {} };
+			// An accepted value ends the turn when it is the only tool call of its batch, as Pi ends a batch only all of whose
+			// results terminate; queued steers still go in.
+			return { content: [{ type: "text", text: "Result submitted." }], details: {}, terminate: true };
 		},
 	});
 

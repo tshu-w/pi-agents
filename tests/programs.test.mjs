@@ -44,6 +44,7 @@ async function startRoot({ cwd = mkdtempSync(join(agentDir, "cwd-")), sessionFil
 		if (first.startsWith("<agent-message ")) {
 			const input = textOf(context.messages.findLast((message) => message.role === "user").content);
 			state.inputs.push(input);
+			if (last.role === "toolResult" && last.toolName === "submit_result" && !last.isError) state.afterSubmit = (state.afterSubmit ?? 0) + 1;
 			state.agentSystem = systemOf(context);
 			const body = bodyOf(input);
 			const late = /^late:(.*)$/s.exec(bodyOf(first))?.[1];
@@ -1129,4 +1130,13 @@ test("a direct call of a tool only program scripts reach says to call it from a 
 	const result = session.messages.findLast((message) => message.role === "toolResult");
 	assert.equal(textOf(result.content), "Tool mcp__echo__shout is not available as a direct tool call: call it from a program script, as `await tools.mcp__echo__shout(args)`");
 	await closeSession(session);
+});
+
+test("an accepted submit_result ends the Agent's turn without another model request", async () => {
+	const root = await startRoot();
+	const schema = "{ type: 'object', properties: { n: { type: 'number' } }, required: ['n'] }";
+	const result = await root.text({ action: "run", code: `return await agent().send('submit:{"n":1}', { schema: ${schema} });` });
+	assert.deepEqual(JSON.parse(result.slice(result.indexOf("Output:\n") + 8)), { n: 1 });
+	assert.equal(root.state.afterSubmit ?? 0, 0);
+	await root.close();
 });
