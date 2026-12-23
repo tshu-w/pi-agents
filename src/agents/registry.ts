@@ -12,6 +12,7 @@ export const OFFLINE_RESULT = "Interrupted because you went offline.";
 export const CANCELLED_BY_USER = "Cancelled by the user.";
 export const CANCELLED_BY_OWNER = "Cancelled by its owner.";
 const REPLY_NOTE = ' note="The sender does not see your answer; use send to reply"';
+const OWNER_NOTE = ' note="The sender receives your final answer; do not also send it"';
 const OLD_REPLY_NOTE = ' note="Reply with send"';
 
 export type AgentState = "running" | "waiting" | "queued" | "idle";
@@ -167,11 +168,11 @@ export const sender = (from: { id: string; name?: string }, ids: Iterable<string
 const messageOpen = ({ id, name }: Sender) => `<${MESSAGE_TAG}${name === undefined ? "" : ` name="${name}"`} id="${id}"`;
 
 export const messageText = (from: { id: string; name?: string }, fromOwner: boolean, delivery: Delivery, body: string, ids: Iterable<string>) =>
-	`${messageOpen(sender(from, ids))}${!fromOwner && delivery !== "write" ? REPLY_NOTE : ""}>\n${body}\n</${MESSAGE_TAG}>`;
+	`${messageOpen(sender(from, ids))}${delivery === "write" ? "" : fromOwner ? OWNER_NOTE : REPLY_NOTE}>\n${body}\n</${MESSAGE_TAG}>`;
 
 export function messageBody(text: string, s: Sender): string | undefined {
 	const open = messageOpen(s), close = `\n</${MESSAGE_TAG}>`;
-	const header = [`${open}>\n`, `${open}${REPLY_NOTE}>\n`, `${open}${OLD_REPLY_NOTE}>\n`].find(h => text.startsWith(h));
+	const header = [`${open}>\n`, `${open}${OWNER_NOTE}>\n`, `${open}${REPLY_NOTE}>\n`, `${open}${OLD_REPLY_NOTE}>\n`].find(h => text.startsWith(h));
 	return header && text.length >= header.length + close.length && text.endsWith(close) ? text.slice(header.length, -close.length) : undefined;
 }
 

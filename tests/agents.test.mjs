@@ -35,6 +35,7 @@ async function startRoot(limits = {}, sessionFile) {
 			return ai.fauxAssistantMessage("noted");
 		}
 		state.agentCalls = (state.agentCalls ?? 0) + 1;
+		state.agentContext = messages.map((message) => textOf(message.content));
 		if (state.hold) {
 			const signal = options?.signal;
 			state.busy += 1;
@@ -108,6 +109,23 @@ async function agentLockHashes(root) {
 	const file = readdirSync(dir).find((name) => name.endsWith(`_${id}.jsonl`));
 	return [`path:${realpathSync(join(dir, file))}`, `id:${id}`].map((key) => createHash("sha256").update(key).digest("hex"));
 }
+
+test("an input from its owner tells an owned Agent that its answer goes back, and a write does not", async () => {
+	const { call, state, fullId, close } = await startRoot();
+	try {
+		await call({ action: "spawn", name: "worker", message: "first" });
+		await call({ action: "wait", target: "worker" });
+		const open = state.agentContext.find((text) => text.startsWith("<agent-message ")).match(/^<agent-message [^>]*?id="[^"]+"/)[0];
+		const owned = (body, note) => `${open}${note ? ' note="The sender receives your final answer; do not also send it"' : ""}>\n${body}\n</agent-message>`;
+		assert.ok(state.agentContext.includes(owned("first", true)), JSON.stringify(state.agentContext));
+		await call({ action: "send", target: "worker", message: "note", deliverAs: "write" });
+		await call({ action: "send", target: "worker", message: "second" });
+		await call({ action: "wait", target: "worker" });
+		assert.ok(state.agentContext.includes(owned("note", false)), "a write has no answer of its own");
+		assert.ok(state.agentContext.includes(owned("second", true)));
+		assert.ok(fullId("worker"));
+	} finally { await close(); }
+});
 
 test("an owned Agent holds its Session's locks while it is online and releases them when its owner closes", async () => {
 	const root = await startRoot();

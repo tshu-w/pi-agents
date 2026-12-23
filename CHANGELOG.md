@@ -10,6 +10,7 @@
 - With `messageUser`, the Pi terminal hides a main Agent's regular text, keeping thinking, errors, and tool calls, and the workbench preview hides it during a running turn too.
 - The workbench, host, and daemon processes are named `pi-agents`, `pi-agents-host`, and `pi-agents-daemon` instead of `node`.
 - A root Agent woken by a message runs the Pi its sender runs.
+- An input from an owned Agent's owner notes that the owner receives its final answer, so it is not sent twice.
 
 ### Fixed
 
