@@ -449,6 +449,10 @@ test("agent() handles return answers and submitted values, and schema inputs fai
 	assert.deepEqual(value.names, ["w", "agent-1"]);
 	assert.deepEqual(value.answers, ["answer:hello", { n: 2 }, { n: 3 }]);
 	assert.match(value.errors[0], /without calling submit_result\.$/);
+	// The final answer goes to the Program, a submitted value instead of it.
+	const header = (body) => root.state.inputs.find((input) => input.includes(`\n${body}`)).split("\n")[0];
+	assert.match(header("hello"), / note="The sender receives your final answer; do not also send it">$/);
+	assert.doesNotMatch(header("late:{\"n\":3}"), / note=/);
 	await root.close();
 });
 

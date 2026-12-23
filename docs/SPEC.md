@@ -307,7 +307,7 @@ A notification to the owner:
 
 A notification that a `wait` held holds one such block per result, separated by blank lines.
 
-A recipient sees each message in an `agent-message` element naming the sender. An input from the owner carries a note that the owner receives the final answer; one from another sender, a note that the sender does not see it:
+A recipient sees each message in an `agent-message` element naming the sender. An input from the owner carries a note that the owner receives the final answer, unless its result is a value it submits; one from another sender, a note that the sender does not see it:
 
 ```text
 <agent-message name="<name>" id="<id>" note="The sender receives your final answer; do not also send it">
@@ -321,7 +321,7 @@ A recipient sees each message in an `agent-message` element naming the sender. A
 </agent-message>
 ```
 
-A write, which has no answer, carries no note:
+A message sent as a write, which has no answer, carries no note; an input that becomes a write because its recipient stopped keeps its note:
 
 ```text
 <agent-message name="<name>" id="<id>">

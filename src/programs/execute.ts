@@ -118,7 +118,7 @@ export function programScope(
 					}
 					const agent = agents.ownedTarget(aid).record, ids = visibleIds(aid, false);
 					const body = schema === undefined ? message : `${message}\n\nWhen done, call \`${SUBMIT_RESULT_TOOL_NAME}\` with a \`value\` that matches this JSON Schema:\n${JSON.stringify(schema)}`;
-					const text = messageText(from, true, delivery, body, ids);
+					const text = messageText(from, schema === undefined || "value", delivery, body, ids);
 					if (delivery === "write") { agents.accept(aid, text, "write", { fromOwner: true, sender: sender(from, ids) }); end("ok"); return undefined; }
 					const { record, timedOut } = await agents.request(aid, text, delivery, sender(from, ids), schema, timeout === undefined ? undefined : timeout * 1000);
 					if (record.state === "completed") { end("ok"); return schema === undefined ? record.result : record.value; }

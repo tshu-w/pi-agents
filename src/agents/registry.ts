@@ -167,8 +167,9 @@ export const sender = (from: { id: string; name?: string }, ids: Iterable<string
 
 const messageOpen = ({ id, name }: Sender) => `<${MESSAGE_TAG}${name === undefined ? "" : ` name="${name}"`} id="${id}"`;
 
-export const messageText = (from: { id: string; name?: string }, fromOwner: boolean, delivery: Delivery, body: string, ids: Iterable<string>) =>
-	`${messageOpen(sender(from, ids))}${delivery === "write" ? "" : fromOwner ? OWNER_NOTE : REPLY_NOTE}>\n${body}\n</${MESSAGE_TAG}>`;
+/** `fromOwner` is false, true, or "value" for an input whose result is the value it submits, not its final answer. */
+export const messageText = (from: { id: string; name?: string }, fromOwner: boolean | "value", delivery: Delivery, body: string, ids: Iterable<string>) =>
+	`${messageOpen(sender(from, ids))}${delivery === "write" || fromOwner === "value" ? "" : fromOwner ? OWNER_NOTE : REPLY_NOTE}>\n${body}\n</${MESSAGE_TAG}>`;
 
 export function messageBody(text: string, s: Sender): string | undefined {
 	const open = messageOpen(s), close = `\n</${MESSAGE_TAG}>`;
