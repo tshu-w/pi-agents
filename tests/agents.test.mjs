@@ -128,7 +128,7 @@ test("an input from its owner tells an owned Agent that its answer goes back, an
 });
 
 test("an owned Agent keeps its prompt cache warm while it runs, not once its turn ends", { skip: !pi.SettingsManager.prototype.getCacheWarmingMode && "this Pi does not warm prompt caches" }, async () => {
-	const { session, call, state, close } = await startRoot();
+	const { session, call, state, waitBusy, close } = await startRoot();
 	try {
 		// A cache that lives 12 s, refreshed after 2 s, and costs enough for idle warming to pay off.
 		Object.assign(session.model, { promptCache: { short: 12 }, cost: { input: 1000, output: 1000, cacheRead: 100, cacheWrite: 100000 } });
@@ -137,6 +137,14 @@ test("an owned Agent keeps its prompt cache warm while it runs, not once its tur
 		const calls = state.agentCalls;
 		await new Promise((resolve) => setTimeout(resolve, 4000));
 		assert.equal(state.agentCalls, calls, "no refresh after the turn");
+		// While a turn runs, its request is refreshed.
+		state.hold = gate();
+		await call({ action: "send", target: "worker", message: "second" });
+		await waitBusy(1);
+		await until(() => state.agentCalls >= calls + 2, "a refresh while the turn runs", 8000);
+		state.hold.open();
+		state.hold = undefined;
+		await call({ action: "wait", target: "worker" });
 	} finally { await close(); }
 });
 
