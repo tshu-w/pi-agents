@@ -650,6 +650,10 @@ export class Agents {
 		// Steers that wait for its next model call go in together, whatever the user's setting: in memory alone, after the
 		// reload that reads the settings files.
 		settingsManager.applyOverrides({ steeringMode: "all" });
+		// Its prompt cache is kept warm while it runs and not after: once its turn ends, no one may answer it again. The
+		// setting is global alone, read through this method where Pi has it; "off" stays off.
+		const warming = settingsManager.getCacheWarmingMode?.bind(settingsManager);
+		if (warming) settingsManager.getCacheWarmingMode = () => warming() === "off" ? "off" : "streaming";
 		const loadErrors = resourceLoader.getExtensions().errors;
 		if (loadErrors.length) throw new Error(`Extension loading failed: ${loadErrors.map(e => `${e.path}: ${e.error}`).join("; ")}`);
 		if (!agent.prepared && !existsSync(sessionFile)) throw new Error(`Session file is missing: ${sessionFile}`);

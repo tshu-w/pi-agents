@@ -11,6 +11,7 @@
 - The workbench, host, and daemon processes are named `pi-agents`, `pi-agents-host`, and `pi-agents-daemon` instead of `node`.
 - A root Agent woken by a message runs the Pi its sender runs.
 - An input from an owned Agent's owner notes that the owner receives its final answer, so it is not sent twice.
+- An owned Agent's prompt cache is kept warm while it runs, no longer for up to 30 minutes after its turn; `cacheWarming: "off"` stays off.
 
 ### Fixed
 
