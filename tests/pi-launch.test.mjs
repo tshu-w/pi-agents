@@ -165,3 +165,21 @@ test('a session of another Pi that starts while pd asks pi is not lost', { timeo
   assert.equal(seen.dir, other, 'the note made during the probe stays');
   assert.notEqual(found[pi].seen, seen.id, 'the answer predates that session');
 });
+
+test('a probe given a directory runs Pi there, leaving the caller\'s project as it was', { timeout: 60_000 }, t => {
+  const dir = realpathSync(mkdtempSync('/tmp/pa-probe-cwd-'));
+  const before = process.cwd();
+  t.after(() => { process.chdir(before); rmSync(dir, { recursive: true, force: true }); });
+  const bin = JSON.parse(readFileSync(join(PI_PACKAGE, 'package.json'), 'utf8')).bin.pi;
+  const own = join(dir, 'bin/pi');
+  mkdirSync(dirname(own), { recursive: true });
+  writeFileSync(own, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(join(PI_PACKAGE, bin))} "$@"\n`, { mode: 0o755 });
+  // A project in Pi's legacy layout, which Pi migrates where it starts.
+  const project = join(dir, 'project'), elsewhere = join(dir, 'other/elsewhere');
+  mkdirSync(join(project, '.pi/commands'), { recursive: true }); mkdirSync(elsewhere, { recursive: true });
+  writeFileSync(join(project, '.pi/commands/a.md'), 'a');
+  process.chdir(project);
+  // Named relative to the caller, as its own check reads it.
+  assert.equal(realpathSync(piPackage('../bin/pi', process.env, { cwd: elsewhere })), realpathSync(PI_PACKAGE));
+  assert.equal(readFileSync(join(project, '.pi/commands/a.md'), 'utf8'), 'a');
+});

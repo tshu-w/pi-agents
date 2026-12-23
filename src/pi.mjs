@@ -39,7 +39,7 @@ const PROBE = fileURLToPath(new URL('./pi-probe.mjs', import.meta.url));
  * session of another Pi has started since the answer (`notePiPackage`). Answers are not kept per directory: a launcher
  * that picks Pi by directory needs PI_PACKAGE_DIR set per project to be found right in each.
  */
-export function piPackage(executable, env = process.env, { override = true, remember } = {}) {
+export function piPackage(executable, env = process.env, { override = true, remember, cwd } = {}) {
   const real = realpathSync(executable);
   let found = packageOf(real);
   // Pi's own override of its package directory (`pi --help`), when it names a built package.
@@ -50,10 +50,10 @@ export function piPackage(executable, env = process.env, { override = true, reme
   if (!found) {
     // A script that starts Pi (Homebrew, the official installer, Nix, or the user's own) says nothing of where Pi is.
     // It runs where pd runs, for launchers that pick Pi by directory, with an agent directory of its own; Pi still
-    // migrates a legacy project layout there, as its next run there would.
+    // migrates a legacy project layout there, as its next run there would; `cwd` runs it elsewhere.
     const agentDir = mkdtempSync(join(tmpdir(), 'pi-agents-probe-'));
     let out = '';
-    try { out = execFileSync(executable, ['--no-extensions', '-e', PROBE, '--help'], { env: { ...env, PI_OFFLINE: '1', PI_CODING_AGENT_DIR: agentDir }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 30_000 }); }
+    try { out = execFileSync(resolve(executable), ['--no-extensions', '-e', PROBE, '--help'], { env: { ...env, PI_OFFLINE: '1', PI_CODING_AGENT_DIR: agentDir }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 30_000, ...(cwd && { cwd }) }); }
     catch {} finally { rmSync(agentDir, { recursive: true, force: true }); }
     const script = /^pi-agents-probe:(.+)$/m.exec(out)?.[1];
     if (script && existsSync(script)) found = packageOf(realpathSync(script));

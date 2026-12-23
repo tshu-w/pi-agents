@@ -1,8 +1,9 @@
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { findExecutableOnPath, piPackage } from "../src/pi.mjs";
 import { stripVTControlCharacters } from "node:util";
 
 // Session locks and sockets of the tests stay out of the user's state directory.
@@ -13,11 +14,12 @@ if (!process.env.PI_AGENTS_STATE_DIR) {
 	process.on("exit", () => rmSync(state, { recursive: true, force: true }));
 }
 
-// npm links `pi` to the package's `dist/bundle/cli.js`; Homebrew wraps it in a script beside `libexec`.
-const bin = realpathSync(execFileSync("which", ["pi"], { encoding: "utf8" }).trim());
-export const PI_PACKAGE = bin.endsWith(join("dist", "bundle", "cli.js"))
-	? dirname(dirname(dirname(bin)))
-	: join(dirname(dirname(bin)), "libexec/lib/node_modules/@earendil-works/pi-coding-agent");
+// The Pi on PATH, found as pi-agents finds it: the package npm links `pi` into, else the one Pi reports when run, as
+// when `pi` is a script that starts it (Homebrew, the official installer, Nix, or ~/.local/bin/pi).
+const bin = findExecutableOnPath("pi");
+if (!bin) throw new Error("pi is not on PATH");
+// Pi runs in the temporary directory, so that it migrates nothing in the project the tests run in.
+export const PI_PACKAGE = piPackage(bin, process.env, { cwd: tmpdir() });
 export const EXTENSION = fileURLToPath(new URL("../src/index.ts", import.meta.url));
 
 export const pi = await import(join(PI_PACKAGE, "dist/index.js"));
