@@ -13,10 +13,11 @@ import {
 	type ExtensionError,
 	type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import { validateToolArguments } from "@earendil-works/pi-ai";
+import { validateToolArguments, type AssistantMessage } from "@earendil-works/pi-ai";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { MESSAGE_USER_TOOL_NAME } from "../main-agent.ts";
 import { boundText } from "../output.ts";
@@ -60,9 +61,9 @@ type CreateOptions = NonNullable<Parameters<typeof createAgentSession>[0]>;
 type Spawn = { id: string; spawnerId: string; disown: boolean; cwd: string | undefined; entries: { customType: string; data: unknown }[]; error?: string; };
 interface Input { text: string; user?: boolean; delivery?: "followUp" | "steer"; sender?: Sender; notice?: Notice; record?: InputRecord; permit?: symbol; schema?: unknown; submitted?: { value: unknown }; done?: Deferred; silent?: boolean; held?: boolean; }
 type Message = Pick<Input, "text" | "user" | "sender" | "notice">;
-interface Turn { inputs: Input[]; withheld: InputRecord[]; pending: Message[]; abort: AbortController; started: boolean; slot: boolean; since?: number; spent: Spend; finished: boolean; done: Deferred; ending?: Ending; }
+interface Turn { inputs: Input[]; withheld: InputRecord[]; pending: Message[]; abort: AbortController; started: boolean; slot: boolean; since?: number; spent: Spend; finished: boolean; done: Deferred; ending?: Ending; withdraw?(): void; }
 interface Prepared { sessionManager: SessionManager; model: Model; thinkingLevel: ThinkingLevel; }
-interface Owned { record: AgentRecord; queue: Input[]; turn?: Turn; session?: AgentSession; loading?: Promise<AgentSession>; prepared?: Prepared; stopped?: boolean; persisted?: Map<string, string>; running?: Promise<void>; }
+interface Owned { record: AgentRecord; queue: Input[]; turn?: Turn; session?: AgentSession; unsolicited?: Promise<void>; unsolicitedRun?: boolean; loading?: Promise<AgentSession>; prepared?: Prepared; stopped?: boolean; persisted?: Map<string, string>; running?: Promise<void>; }
 
 const ended = (input: InputRecord) => input.state !== "queued" && input.state !== "running";
 const stopped = (turn: Turn, partial: string): Ending => {
@@ -91,6 +92,12 @@ function resolveProjectTrust(cwd: string, current: ExtensionContext, agentDir: s
 	if (!hasTrustRequiringProjectResources(resolved)) return true;
 	const saved = new ProjectTrustStore(agentDir).get(resolved);
 	return saved ?? SettingsManager.create(resolved, agentDir, { projectTrusted: false }).getDefaultProjectTrust() === "always";
+}
+
+/** Drops queued results of awaited background commands a stopped turn owns, as pi-exec marks them (details.awaited, id). */
+function dropResults(agent: AgentSession["agent"], owned: (id: string) => boolean): void {
+	const queue = (agent as unknown as { steeringQueue: { messages: any[] } }).steeringQueue;
+	queue.messages = queue.messages.filter(m => !(m.role === "custom" && m.details?.awaited === true && typeof m.details.id === "string" && owned(m.details.id)));
 }
 
 function lastAnswer(session: AgentSession, before: number): Ending {
@@ -130,7 +137,8 @@ export class Agents {
 
 	setContext(ctx: ExtensionContext): void { this.ctx = ctx; }
 	ids(): string[] { return visibleIds(this.self.scopeId, this.self.ownerId === undefined); }
-	live(): boolean { return [...this.agents.values()].some(a => a.turn !== undefined || a.queue.length > 0); }
+	// A run no input started counts until it has reported.
+	live(): boolean { return [...this.agents.values()].some(a => a.turn !== undefined || a.queue.length > 0 || a.unsolicitedRun === true || a.unsolicited !== undefined); }
 	liveCount(): number {
 		let n = 0;
 		for (const a of this.agents.values()) {
@@ -153,7 +161,7 @@ export class Agents {
 	}
 
 	private state(agent: Owned): AgentState {
-		if (!agent.turn) { const n = nodes.get(agent.record.id); return n && liveWork(n) > 0 ? "waiting" : "idle"; }
+		if (!agent.turn) { const n = nodes.get(agent.record.id); return agent.session?.isStreaming ? "running" : n && liveWork(n) > 0 ? "waiting" : "idle"; }
 		if (!agent.turn.slot) return "queued";
 		return (nodes.get(agent.record.id)?.agents.waiting ?? 0) > 0 ? "waiting" : "running";
 	}
@@ -299,6 +307,8 @@ export class Agents {
 		agent.stopped = true;
 		turn.ending ??= ending;
 		turn.abort.abort();
+		// Commands the turn awaited stop with it, before their results can reach a later input.
+		turn.withdraw?.();
 		const stopping = (async () => {
 			if (turn.started && agent.session) { agent.session.abortCompaction(); agent.session.abortRetry(); await agent.session.abort(); }
 			await turn.done.promise;
@@ -411,6 +421,11 @@ export class Agents {
 			await scheduler.acquireQueued(this.self.rootId, agent.record.id, this.limits.maxConcurrent, turn.abort.signal);
 			turn.slot = true; turn.since = Date.now();
 			const session = await this.load(agent);
+			// A run no input started, as one a background command's result starts, ends and reports before this input goes in;
+			// stopping this input does not wait for it.
+			const aborting = new Promise<void>(resolve => turn.abort.signal.addEventListener("abort", () => resolve(), { once: true }));
+			if (session.isStreaming) await Promise.race([session.waitForIdle(), aborting]);
+			await Promise.race([agent.unsolicited, aborting]);
 			turn.abort.signal.throwIfAborted();
 			const before = session.getSessionStats().assistantMessages;
 			turn.started = true;
@@ -418,6 +433,18 @@ export class Agents {
 			this.persist(agent); this.changed();
 			let batch: Message[] = turn.inputs.map(({ text, user, sender: s, notice }) => ({ text, user, sender: s, notice }));
 			let reminded = false;
+			// The turn goes on while a command it awaits runs in the background, one it started: the command's result starts the
+			// Agent's next run. Commands an earlier, stopped turn left running are not this turn's.
+			const awaitedNow = () => nodes.get(agent.record.id)?.extensionsAwaited?.() ?? [], earlier = new Set(awaitedNow());
+			const mine = new Set<string>(), awaited = () => { const now = awaitedNow().filter(id => !earlier.has(id)); for (const id of now) mine.add(id); return now.length > 0; };
+			// A stop withdraws the commands at once, and drops results of theirs that came in meanwhile.
+			turn.withdraw = () => {
+				// Also those moved there meanwhile, while the model still answers.
+				for (const id of awaitedNow()) if (!earlier.has(id)) mine.add(id);
+				if (mine.size) nodes.get(agent.record.id)?.stopAwaited?.([...mine]);
+				dropResults(session.agent, id => mine.has(id) || !earlier.has(id));
+			};
+			for (;;) {
 			while (batch.length && !turn.abort.signal.aborted) {
 				for (const { text, ...rest } of batch.slice(0, -1)) await session.sendCustomMessage(customMessage(text, "steer", rest), { triggerTurn: false });
 				const { text, ...rest } = batch.at(-1)!;
@@ -430,6 +457,15 @@ export class Agents {
 					reminded = true;
 					batch = [{ text: `You have not called \`${SUBMIT_RESULT_TOOL_NAME}\` yet. Call it with a \`value\` that matches the JSON Schema.` }];
 				}
+			}
+			if (turn.abort.signal.aborted || !awaited()) { if (turn.abort.signal.aborted) turn.withdraw?.(); break; }
+			// A steer meanwhile goes in at once; the turn then waits on.
+			while (!turn.abort.signal.aborted && !session.isStreaming && awaited() && !turn.pending.length) await delay(200, undefined, { signal: turn.abort.signal }).catch(() => {});
+			if (turn.abort.signal.aborted) { turn.withdraw?.(); break; }
+			if (session.isStreaming) await session.waitForIdle();
+			const leftover = takeQueued(session.agent);
+			for (const m of leftover) if (m.details.delivery === "write") await session.sendCustomMessage(m, { triggerTurn: false });
+			batch = [...turn.pending.splice(0), ...leftover.flatMap(m => m.details.delivery === "write" ? [] : [messageParts(m)])];
 			}
 			const last = lastAnswer(session, before);
 			answer = !turn.abort.signal.aborted ? last : stopped(turn, last.outcome === "failed" ? "" : last.result);
@@ -474,6 +510,16 @@ export class Agents {
 			(answers.get(k) ?? answers.set(k, []).get(k)!).push(r);
 		}
 		for (const records of answers.values()) this.notifyLater(agent, records);
+	}
+
+	private reportUnsolicited(agent: Owned, messages: readonly { role: string }[]): void {
+		if (this.program) return;
+		const asst = [...messages].reverse().find((m): m is AssistantMessage => m.role === "assistant");
+		if (!asst) return;
+		const text = asst.content.flatMap(p => p.type === "text" ? [p.text] : []).join("\n");
+		const state = asst.stopReason === "aborted" ? "cancelled" : asst.stopReason === "error" ? "failed" : "completed";
+		const { text: notice, result } = formatResultNotice(agent.record.name, shortId(agent.record.id, this.ids()), state, state === "failed" ? asst.errorMessage || "Model request failed" : text);
+		if (!hold(this.held, agent.record.id, { text: notice, result, settle: () => {} })) this.notify(notice, { results: [result] });
 	}
 
 	private notifyLater(agent: Owned, records: InputRecord[]): void {
@@ -671,6 +717,14 @@ export class Agents {
 			const pi = this.pi as { appendUsage?(r: object): void };
 			if (ev.type === "entry_appended" && ev.entry.type === "usage" && (ev.entry.kind === "subagent" || ev.entry.kind === "program")) {
 				pi.appendUsage?.({ kind: ev.entry.kind, provider: ev.entry.provider, model: ev.entry.model, usage: ev.entry.usage });
+			}
+			// A run no input of the turn waits for, as one a background command's result starts after the input ended,
+			// reports its answer to the owner, so that it is not left in this Session.
+			// A run that starts before any input went in is no input's; it is reported once it settles, retries included.
+			if (ev.type === "agent_start" && !agent.turn?.started && !agent.unsolicited) agent.unsolicitedRun = true;
+			if (ev.type === "agent_end" && agent.unsolicitedRun && !this.closing && !agent.unsolicited) {
+				agent.unsolicitedRun = false;
+				agent.unsolicited = session.waitForIdle().then(() => { if (!this.closing) this.reportUnsolicited(agent, session.messages); }).finally(() => { agent.unsolicited = undefined; agent.unsolicitedRun = false; });
 			}
 			if (ev.type !== "message_end" || ev.message.role !== "assistant") return;
 			if (agent.turn?.started) addSpend(agent.turn.spent, ev.message.usage);

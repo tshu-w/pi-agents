@@ -32,6 +32,10 @@ export interface AgentNode {
 	heldReports?(): boolean;
 	/** The root's turn was stopped: reports held for it arrive as writes, whatever input comes meanwhile. */
 	reportsStopped?(): void;
+	/** Work extensions run that the model awaits, as commands pi-exec moved to the background past their time limit, by ID. */
+	extensionsAwaited?(): string[];
+	/** Stops awaited work by ID, without its result starting a run: the input that awaited it was stopped. */
+	stopAwaited?(ids: string[]): void;
 	sessionFile(): string | undefined; conversation?(): { entries: any[]; branch: any[] }; model?(): string | undefined;
 	agents: Agents; programs?: Programs;
 	receive(text: string, delivery: Delivery, messageId?: string | string[], sender?: Sender, notice?: Notice): void;

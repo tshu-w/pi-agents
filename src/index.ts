@@ -99,6 +99,8 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			...self, agents,
 			cwd: () => ctx.cwd, busy: () => !ctx.isIdle(),
 			extensionsBusy: () => { const q = { busy: false }; queryingBusy = true; try { pi.events.emit("session:busy", q); } finally { queryingBusy = false; } return q.busy; },
+			stopAwaited: (ids: string[]) => { pi.events.emit("session:stop-awaited", { ids }); },
+			extensionsAwaited: () => { const q = { busy: false, awaitedJobs: [] as string[] }; queryingBusy = true; try { pi.events.emit("session:busy", q); } finally { queryingBusy = false; } return q.awaitedJobs; },
 			sessionFile: () => ctx.sessionManager.getSessionFile(),
 			conversation: () => ({ entries: ctx.sessionManager.getEntries(), branch: ctx.sessionManager.getBranch() }),
 			model: () => ctx.model && modelLabel(ctx.model.provider, ctx.model.id, ctx.model.reasoning ? pi.getThinkingLevel() : undefined),

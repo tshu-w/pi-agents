@@ -12,6 +12,7 @@
 - A root Agent woken by a message runs the Pi its sender runs.
 - An input from an owned Agent's owner notes that the owner receives its final answer, so it is not sent twice.
 - Results that reach a running root Agent wait for its next turn boundary and arrive there together as one message, in order of arrival, instead of one model request each under `steeringMode: "one-at-a-time"`; the user's own messages and setting are untouched.
+- An owned Agent's input no longer ends while a command it awaits runs in the background (moved there past pi-exec's time limit), and an answer from a later run no input waits for reaches the owner instead of staying in the Agent's Session.
 - An owned Agent's prompt cache is kept warm while it runs, no longer for up to 30 minutes after its turn; `cacheWarming: "off"` stays off.
 
 ### Fixed
