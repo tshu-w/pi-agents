@@ -101,7 +101,7 @@ export function registerAgentTool(
 					const selected = targets?.map(t => agents.ownedTarget(t));
 					onUpdate?.({ content: [], details: undefined });
 					const session = agentSession(current.sessionManager);
-					const { end, pending } = await agents.wait(selected, params.timeout ?? 300, signal, () => steerQueued(session?.agent));
+					const { end, pending } = await agents.wait(selected, params.timeout ?? 300, signal, () => steerQueued(session?.agent) || self.heldReports?.() === true);
 					const ids = agents.ids();
 					return {
 						content: [{ type: "text", text: waitText(end, "Agents", `Still running: ${pending.map(a => label(a, ids)).join(", ")}`) }],

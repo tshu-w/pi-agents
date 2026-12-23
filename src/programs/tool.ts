@@ -176,7 +176,7 @@ export function registerProgramTools(
 					if (timeout < 10 || timeout > 3600) throw new Error("wait timeout must be between 10 and 3600 seconds");
 					const selected = programs.select(targets), session = agentSession(current.sessionManager);
 					onUpdate?.({ content: [], details: undefined });
-					const doWait = () => programs.wait(selected, timeout, signal, () => steerQueued(session?.agent));
+					const doWait = () => programs.wait(selected, timeout, signal, () => steerQueued(session?.agent) || self.heldReports?.() === true);
 					const { end, running } = programs.running(selected) ? await self.agents.whileSuspended(doWait, signal, true) : await doWait();
 					return {
 						content: [{ type: "text", text: waitText(end, "Programs", `Still running: ${running.map(r => programs.label(r)).join(", ")}`) }],

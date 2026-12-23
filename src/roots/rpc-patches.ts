@@ -93,7 +93,7 @@ export function installQueuePatches(Session: typeof AgentSession): void {
 	session.abort = async function (this: AgentSession) {
 		const node = rootNode(this);
 		if (!node) return abort.call(this);
-		if (this.isStreaming) node.stopped = true;
+		if (this.isStreaming) { node.stopped = true; node.reportsStopped?.(); }
 		const drain = async () => { for (const m of takeQueued(this.agent)) await this.sendCustomMessage(m, { triggerTurn: false }); };
 		await drain();
 		const res = await abort.call(this);

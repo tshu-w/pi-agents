@@ -80,7 +80,7 @@ An input is outstanding from acceptance until its turn ends or it is withdrawn. 
 
 An input sent to an owned Agent ends as `completed` when its turn answers it, `failed` when its turn fails, times out, or ends because its owner went offline, or `cancelled` when the user or the owner interrupts it or it is withdrawn. Its result is the answer or the error; an interrupted turn's partial answer is followed by `Cancelled by the user.` or `Cancelled by its owner.` Only inputs from the owner have results; the recipient can reply to other senders with `send`.
 
-When an input ends, its owner receives a notification carrying the result, unless the owner interrupted it or is going offline. Inputs that a turn ends with the same outcome and result share one notification. The notification is an input delivered as `steer` (a write after the owner's turn is stopped, §2.2).
+When an input ends, its owner receives a notification carrying the result, unless the owner interrupted it or is going offline. Inputs that a turn ends with the same outcome and result share one notification. The notification is an input delivered as `steer` (a write after the owner's turn is stopped, §2.2). A root Agent whose turn is in progress receives notifications at its next turn boundary, all that arrived meanwhile as one notification in order of arrival, whatever its `steeringMode`; one that arrives while it is idle is delivered at once. A `wait` ends for them as for a steer. Its user's own messages are not held.
 
 Inputs that ended because their owner went offline are reported in one notification when the owner is loaded again, delivered as a write.
 

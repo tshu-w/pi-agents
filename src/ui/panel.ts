@@ -63,7 +63,7 @@ export function createPanel(getNode: () => AgentNode | undefined) {
 	};
 }
 
-export function showQueue(ctx: ExtensionContext, session: () => AgentSession | undefined) {
+export function showQueue(ctx: ExtensionContext, session: () => AgentSession | undefined, held: () => string[] = () => []) {
 	let tui: TUI | undefined;
 	if (ctx.hasUI) {
 		ctx.ui.setWidget("pi-agents-queue", (current, theme) => {
@@ -81,7 +81,9 @@ export function showQueue(ctx: ExtensionContext, session: () => AgentSession | u
 							const sum = (body === undefined ? text : `[${s!.name ?? s!.id}] ${body}`).replace(/\s+/g, " ").trim();
 							return `${m.details?.delivery === "write" ? "Write" : lbl}: ${sum}`;
 						});
-					return [...fmt("Steering", q.steeringQueue.messages), ...fmt("Follow-up", q.followUpQueue.messages)]
+					// Results waiting for the root's next turn boundary show as the steers they become.
+					const waiting = held().map(text => `Steering: ${text.replace(/\s+/g, " ").trim()}`);
+					return [...fmt("Steering", q.steeringQueue.messages), ...waiting, ...fmt("Follow-up", q.followUpQueue.messages)]
 						.flatMap(l => new TruncatedText(theme.fg("dim", l), 1, 0).render(width));
 				},
 				invalidate() {},

@@ -28,6 +28,10 @@ export interface AgentNode {
 	id: string; rootId: string; scopeId: string; ownerId?: string;
 	program?: boolean; background?: boolean; createdAt?: string; spent?: Spend; stopped?: boolean;
 	name(): string | undefined; cwd(): string; busy(): boolean; extensionsBusy?(): boolean;
+	/** Whether reports wait for the root's next turn boundary, as a steer would: a `wait` ends for them. */
+	heldReports?(): boolean;
+	/** The root's turn was stopped: reports held for it arrive as writes, whatever input comes meanwhile. */
+	reportsStopped?(): void;
 	sessionFile(): string | undefined; conversation?(): { entries: any[]; branch: any[] }; model?(): string | undefined;
 	agents: Agents; programs?: Programs;
 	receive(text: string, delivery: Delivery, messageId?: string | string[], sender?: Sender, notice?: Notice): void;
