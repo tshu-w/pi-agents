@@ -14,7 +14,6 @@ import {
 	type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { validateToolArguments, type AssistantMessage } from "@earendil-works/pi-ai";
-import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -29,7 +28,7 @@ import { takeQueued } from "../roots/rpc-patches.ts";
 import {
 	addProgramSpend, addSpend, CANCELLED_BY_OWNER, CANCELLED_BY_USER, customMessage, deliver, label, liveWork,
 	MESSAGE_TYPE, messageParts, messageText, nodes, OFFLINE_RESULT, resolveTarget, scheduler, sender, shortId,
-	trackTreeWork, TREE_ENTRY, treeChanged, visibleIds,
+	trackTreeWork, TREE_ENTRY, treeChanged, uuidv7, visibleIds,
 	type AgentState, type Delivery, type Entry, type Notice, type Sender, type Spend, type TreeMetadata,
 } from "./registry.ts";
 import { deferred, hold, settlesBy, throwSettled, waitFor, type Deferred, type Held, type WaitEnd } from "./wait.ts";
@@ -609,7 +608,7 @@ export class Agents {
 		}
 		if (!model) throw new Error("Cannot spawn an Agent without a model.");
 		const thinkingLevel = request.thinkingLevel ?? this.pi.getThinkingLevel();
-		const child: Spawn = { id: id ?? randomUUID(), spawnerId: ctx.sessionManager.getSessionId(), disown, cwd: request.cwd, entries: [] };
+		const child: Spawn = { id: id ?? uuidv7(), spawnerId: ctx.sessionManager.getSessionId(), disown, cwd: request.cwd, entries: [] };
 		this.pi.events.emit("agent:spawn", child);
 		if (child.error) throw new Error(child.error);
 		const cwd = path.resolve(ctx.cwd, child.cwd ?? ".");

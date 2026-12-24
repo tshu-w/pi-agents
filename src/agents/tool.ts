@@ -73,7 +73,10 @@ export function registerAgentTool(
 						if (self.ownerId !== undefined) throw new Error("Only a root Agent can disown an Agent.");
 						const root = agents.disown({ name: params.name, cwd: params.cwd, model: params.model, thinkingLevel: params.thinkingLevel });
 						await roots.send({ id: root.id, label: root.name }, "followUp", params.message, signal);
-						return { content: [{ type: "text", text: `Agent ${label(root, agents.ids())} started.` }], details: { id: root.id, name: root.name, queued: false } };
+						// Roots listed now, as one spawned since the last list may share the new root's time prefix; the message went,
+						// so a failed list only leaves the known ones.
+						const ids = await visible(self, signal).then(entries => entries.map(e => e.id), () => agents.ids());
+						return { content: [{ type: "text", text: `Agent ${label(root, ids)} started.` }], details: { id: root.id, name: root.name, queued: false } };
 					}
 					const { record, queued } = agents.spawn({ name: params.name, message: params.message, cwd: params.cwd, context: params.context, model: params.model, thinkingLevel: params.thinkingLevel });
 					return { content: [{ type: "text", text: `Agent ${label(record, agents.ids())} ${queued ? `queued: ${slotsBusy}` : "started"}.` }], details: { id: record.id, name: record.name, queued } };

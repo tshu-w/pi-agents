@@ -17,6 +17,8 @@
 - An input from an owned Agent's owner notes that the owner receives its final answer, so it is not sent twice.
 - Results that reach a running root Agent wait for its next turn boundary and arrive there together as one message, in order of arrival, instead of one model request each under `steeringMode: "one-at-a-time"`; the user's own messages and setting are untouched.
 - An owned Agent's input no longer ends while a command it awaits runs in the background (moved there past pi-exec's time limit), and an answer from a later run no input waits for reaches the owner instead of staying in the Agent's Session.
+- New Agents, owned, disowned, or a Program's, get UUIDv7 Session IDs, as Pi's own Sessions do, so clients that date a Session by its ID, as the ChatGPT app's visualizations, work in them; Agents whose IDs share a time prefix show longer short IDs. Existing Agents keep their IDs.
+- The workbench labels a Session without a name or title by its short ID instead of the first 8 characters of its ID.
 - With `messageUser`, "You have sent the user N messages" counts every tool's successful result whose `details.toUser.text` is a string, as a client's own tool for reaching the user gives, not only `message_user`'s.
 - An owned Agent's prompt cache is kept warm while it runs, no longer for up to 30 minutes after its turn; `cacheWarming: "off"` stays off.
 

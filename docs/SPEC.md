@@ -8,7 +8,7 @@ Terms follow Pi's [Pi Durable specification](https://github.com/earendil-works/p
 
 An **Agent** is an addressable conversation with a stable identity. The Agent that spawns another Agent is its **owner**, unless it disowns it (§2.1). A root Agent has no owner. Ownership forms trees.
 
-An Agent is shown by its name and **short ID**: the shortest prefix of its ID, at least 8 characters, that no other Agent visible to the reader has. An address is an ID, a name, or a unique ID prefix, tried in that order.
+An Agent's ID is its Session's ID. A newly spawned Agent's is a UUIDv7, as Pi gives its own Sessions, which starts with the time of the spawn; Agents spawned before keep their IDs. An Agent is shown by its name and **short ID**: the shortest prefix of its ID, at least 8 characters, that no other Agent visible to the reader has. An address is an ID, a name, or a unique ID prefix, tried in that order.
 
 A **message** carries text from one Agent to another. An **input** asks the recipient to act. A **write** only adds to the recipient's conversation.
 

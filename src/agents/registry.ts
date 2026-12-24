@@ -3,6 +3,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Truncation } from "../output.ts";
 import type { Programs } from "../programs/programs.ts";
 import type { Agents } from "./agents.ts";
+import { randomBytes } from "node:crypto";
 import { TreeScheduler } from "./scheduler.ts";
 import { shortId } from "../../core/ids.ts";
 export { shortId };
@@ -20,7 +21,8 @@ const OLD_REPLY_NOTE = ' note="Reply with send"';
 export type AgentState = "running" | "waiting" | "queued" | "idle";
 export type Delivery = "followUp" | "steer" | "write";
 export interface Spend { cost: number; tokens: number; unpriced: boolean; }
-export interface Sender { id: string; name?: string; }
+/** `id` is the short ID shown; `fullId`, kept for a root's messages, tells senders apart once others share that prefix. */
+export interface Sender { id: string; name?: string; fullId?: string; }
 export interface TreeMetadata { rootId: string; ownerId: string; scopeId?: string; }
 export interface NotifiedResult extends Partial<Truncation> { name?: string; id: string; status: string; seconds?: number; body: string; notice?: string; }
 export interface Notice { results: NotifiedResult[]; images?: ImageContent[]; }
@@ -108,6 +110,14 @@ export function liveWork(node: AgentNode): number {
 	return n;
 }
 
+/** A UUIDv7, as Pi gives its Sessions: clients such as the ChatGPT app date a Session by the time in its ID. */
+export function uuidv7(): string {
+	const bytes = randomBytes(16);
+	bytes.writeUIntBE(Date.now(), 0, 6);
+	bytes[6] = 0x70 | (bytes[6]! & 0x0f); bytes[8] = 0x80 | (bytes[8]! & 0x3f);
+	const hex = bytes.toString("hex");
+	return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
 
 export const programLabel = (p: AgentNode): string => {
 	const owner = p.ownerId === undefined ? undefined : nodes.get(p.ownerId);
@@ -191,7 +201,7 @@ export function deliver(from: { id: string; name?: string } | undefined, target:
 	if (target.ownerId === undefined) {
 		const node = nodes.get(target.id);
 		if (!node) throw new Error(`${label(target, ids)} is offline.`);
-		node.receive(text, delivery, undefined, by, notice);
+		node.receive(text, delivery, undefined, by && { ...by, fullId: from!.id }, notice);
 		return { queued: false };
 	}
 	if (!owner) throw new Error(`${label(target, ids)} is offline.`);

@@ -122,6 +122,8 @@ test("the daemon recovers launch paths supplied by a sender whose installation w
 	assert.equal(receipt.messageId, message.id);
 	assert.equal(receipt.accepted, true);
 	await until(() => readJsonl(target.file).some((entry) => entry.type === "message" && entry.message.role === "assistant"), "upgraded root answer");
+	// The message keeps its sender's full ID beside the short one it shows, to tell senders of one time prefix apart.
+	assert.deepEqual(readJsonl(target.file).find((entry) => entry.type === "custom_message" && entry.details?.sender).details.sender, { id: "sender", fullId: "sender" });
 	const host = (await listHosts(paths)).find((entry) => entry.session?.id === target.id);
 	process.kill(host.pid, "SIGTERM");
 });
@@ -146,6 +148,9 @@ test("a disowned Agent is a root in a host of its own, which replies to its spaw
 	assert.deepEqual([listed.session.cwd, listed.attached], [cwd, false]);
 	const file = hostSessionFile(listed);
 	assert.equal(readJsonl(file)[0].cwd, cwd);
+	// Its Session ID, which the host reports, is a UUIDv7 of the spawn.
+	assert.equal(readJsonl(file)[0].id, listed.session.id);
+	assert.match(listed.session.id, /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
 	assert.ok(!readJsonl(file).some((entry) => entry.customType === "pi-agents-tree"));
 	const answered = await until(() => readJsonl(file).find((entry) => entry.type === "message" && entry.message.role === "assistant"), "answer");
 	assert.match(textOf(answered.message.content), /^answer:<agent-message name="sender" [^>]*note="The sender does not see your answer; use send to reply">\nhello\n/);

@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
+import vm from "node:vm";
+import { withAgentPrefix } from "../src/programs/execute.ts";
 import { fixture, isolatedAgentDir, readJsonl } from "./helpers.mjs";
 
 const agentDir = isolatedAgentDir();
@@ -432,6 +434,35 @@ test("a timed-out Program still cleaning up during shutdown keeps its timeout re
 	const [reported] = notificationsOf(reopened.session);
 	assert.match(textOf(reported.content), new RegExp(`<program-result id="${timedOut}" status="failed">\\nScript failed[\\s\\S]*?timed out[\\s\\S]*?</program-result>`));
 	await reopened.close();
+});
+
+test("agent() gives each Agent a UUIDv7 Session ID of the time it was made", async (t) => {
+	const root = await startRoot();
+	t.after(() => root.close());
+	const before = Date.now();
+	const result = await root.text({ action: "run", code: "const all = Array.from({ length: 5 }, () => agent()); await Promise.all(all.map((a) => a.send('hello'))); return all.map((a) => a.id)" });
+	const after = Date.now();
+	const ids = JSON.parse(result.slice(result.indexOf("Output:\n") + 8));
+	assert.equal(new Set(ids).size, 5);
+	for (const id of ids) {
+		assert.match(id, /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+		const time = parseInt(id.replace(/-/g, "").slice(0, 12), 16);
+		assert.ok(time >= before && time <= after, id);
+	}
+});
+
+test("agent() IDs made in the same millisecond differ, and each has the time it was made", async () => {
+	const created = [], times = [1_766_000_000_000, 1_766_000_000_000, 1_766_000_065_536];
+	let calls = 0;
+	const context = vm.createContext({ Date: { now: () => times[calls++] }, __agent: { create: async (id) => { created.push(id); }, send: async () => {}, interrupt: async () => {} } });
+	// A script's own Date and Math do not reach the generator.
+	const ids = await vm.runInContext(`(async () => { ${withAgentPrefix("const Date = 1, Math = 2; return [agent().id, agent().id, agent().id];")} })()`, context);
+	assert.deepEqual(created, [...ids]);
+	assert.equal(new Set(ids).size, 3);
+	for (const [i, id] of ids.entries()) {
+		assert.match(id, /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+		assert.equal(parseInt(id.replace(/-/g, "").slice(0, 12), 16), times[i]);
+	}
 });
 
 test("agent() handles return answers and submitted values, and schema inputs fail without a valid submission after a reminder", async () => {

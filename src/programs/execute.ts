@@ -51,13 +51,17 @@ function addUsage(a: Usage, b: Usage): Usage {
 }
 
 export function withAgentPrefix(code: string): string {
-	const bytes = randomBytes(16);
-	bytes[6] = 0x40 | (bytes[6]! & 0x0f); bytes[8] = 0x80 | (bytes[8]! & 0x3f);
-	const hex = bytes.toString("hex"), head = bytes.readUInt32BE(0), rest = `${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+	// UUIDv7s, as Pi gives its Sessions, of the time each Agent is made; the serial in the random tail keeps one script's
+	// Agents of the same millisecond apart. The clock is taken from globalThis as the prefix runs, before the script's
+	// own declarations, which may be named Date or Math.
+	const bytes = randomBytes(10);
+	bytes[2] = 0x80 | (bytes[2]! & 0x3f);
+	const hex = bytes.toString("hex"), randA = hex.slice(1, 4), randB = hex.slice(4, 8), tail = bytes.readUIntBE(4, 6);
 	return [
 		"const agent = ((create, send, interrupt) => {",
 		"const names = new Set(); let count = 0; let serial = 0;",
-		`const newId = () => \`\${((${head} + ++serial * 2654435761) % 2 ** 32).toString(16).padStart(8, '0')}-${rest}\`;`,
+		"const now = globalThis.Date.now.bind(globalThis.Date), hex = (value, length) => value.toString(16).padStart(length, '0');",
+		`const newId = () => { const time = now(); return \`\${hex((time - time % 2 ** 16) / 2 ** 16, 8)}-\${hex(time % 2 ** 16, 4)}-7${randA}-${randB}-\${hex((${tail} + ++serial) % 2 ** 48, 12)}\`; };`,
 		"return (options = {}) => { let name = options.name; if (name === undefined) { do name = `agent-${++count}`; while (names.has(name)); } names.add(name); const id = newId(); create(id, name, options).catch(() => {});",
 		"return Object.freeze({ id, name, send: (message, sendOptions) => send(id, message, sendOptions), interrupt: () => interrupt(id) }); };",
 		"})(__agent.create, __agent.send, __agent.interrupt);",

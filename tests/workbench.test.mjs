@@ -2,7 +2,7 @@ import "./isolated.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { stripVTControlCharacters } from "node:util";
-import { conversation, loadPi } from "../src/workbench.mjs";
+import { conversation, labelOf, loadPi } from "../src/workbench.mjs";
 import { PI_PACKAGE } from "./pi.mjs";
 
 const modules = await loadPi(PI_PACKAGE);
@@ -98,4 +98,9 @@ test("with toUser, a running turn shows no text and a failure that was not retri
 	const failed = show([user("Question", 0), reply([text("Partial answer")], 1000, "error")].map((m, i) => i ? { ...m, errorMessage: "Overloaded" } : m), { working: false, toUser: true });
 	assert.match(failed, /Question\s+Error: Overloaded\s*$/);
 	assert.doesNotMatch(failed, /Partial answer/);
+});
+
+test("a Session without a name or title is labelled by the shortest prefix of its ID that no other Session's starts with", () => {
+	const sessions = [{ id: "019b5a3c-1f2a-7a31-8000-000000000001" }, { id: "019b5a3c-1f2a-7a32-9000-000000000002" }, { id: "8c1f2e3d-0000-4000-8000-000000000004" }, { id: "019b5a3c-0000-7000-8000-000000000005", title: "Fix it" }];
+	assert.deepEqual(sessions.map((s) => labelOf(s, sessions)), ["019b5a3c-1f2a-7a31", "019b5a3c-1f2a-7a32", "8c1f2e3d", "Fix it"]);
 });

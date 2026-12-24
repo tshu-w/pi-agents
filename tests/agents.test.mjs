@@ -6,6 +6,8 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
+import { resolveIn, shortId } from "../src/agents/registry.ts";
+import { answered } from "../src/roots/report.ts";
 import { TreeScheduler } from "../src/agents/scheduler.ts";
 import { deferred, hold, waitFor } from "../src/agents/wait.ts";
 import { readMailbox, updateMailbox } from "../src/roots/mailbox.ts";
@@ -62,6 +64,11 @@ async function startRoot(limits = {}, sessionFile) {
 }
 
 const idOf = (text) => /\((\S+)\)/.exec(text)[1];
+// Short IDs as `root` shows them now: Agents spawned together share their IDs' time, so a later one can lengthen an earlier one's.
+const shortIn = async (root) => {
+	const ids = (await root.callResult({ action: "list" })).details.agents.map((agent) => agent.id).concat(root.session.sessionManager.getSessionId());
+	return (id) => shortId(id, ids);
+};
 
 /** The results the root's notifications carried once there are `count`, as [name, state, result]. */
 async function resultsOf(root, count) {
@@ -193,6 +200,52 @@ test("agent:spawn lets a listener add entries to a child Session, take its cwd, 
 	}
 });
 
+const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const timeOfV7 = (id) => parseInt(id.replace(/-/g, "").slice(0, 12), 16);
+
+test("owned and disowned Agents get UUIDv7 Session IDs, as Pi's own Sessions do, which date them", async () => {
+	const root = await startRoot();
+	try {
+		const ids = [];
+		root.session.resourceLoader.eventBus.on("agent:spawn", (child) => {
+			ids.push(child.id);
+			if (child.disown) child.error = "No disowned Agents here.";
+		});
+		const before = Date.now();
+		await root.call({ action: "spawn", name: "one", message: "hello" });
+		await root.call({ action: "spawn", name: "two", message: "hello" });
+		await assert.rejects(root.call({ action: "spawn", name: "keeper", message: "hello", disown: true }), /No disowned Agents here/);
+		const after = Date.now();
+		assert.equal(ids.length, 3);
+		for (const id of ids) {
+			assert.match(id, UUID_V7);
+			assert.ok(timeOfV7(id) >= before && timeOfV7(id) <= after, id);
+		}
+		const listed = await root.callResult({ action: "list" });
+		const listedIds = listed.details.agents.map((agent) => agent.id);
+		for (const id of ids.slice(0, 2)) assert.ok(listedIds.includes(id), id);
+		// Each owned Agent's Session file has its ID.
+		const dir = join(root.session.sessionManager.getSessionDir(), "subagents");
+		for (const id of ids.slice(0, 2)) assert.equal(readJsonl(join(dir, readdirSync(dir).find((name) => name.endsWith(`_${id}.jsonl`)))).find((entry) => entry.type === "session").id, id);
+		await root.call({ action: "wait", timeout: 10 });
+	} finally {
+		await root.close();
+	}
+});
+
+test("IDs that share their time show the shortest prefixes that tell them apart, each of which addresses its Agent", () => {
+	const ids = ["019b5a3c-1f2a-7a31-8000-000000000001", "019b5a3c-1f2a-7a32-9000-000000000002", "019b5a3c-2000-7000-a000-000000000003", "8c1f2e3d-0000-4000-8000-000000000004"];
+	const entries = ids.map((id) => ({ id, cwd: "/", state: "idle" }));
+	const shorts = ids.map((id) => shortId(id, ids));
+	assert.deepEqual(shorts, ["019b5a3c-1f2a-7a31", "019b5a3c-1f2a-7a32", "019b5a3c-2", "8c1f2e3d"]);
+	for (const [i, short] of shorts.entries()) assert.equal(resolveIn(entries, short).id, ids[i]);
+	assert.throws(() => resolveIn(entries, "019b5a3c"), /matches several Agents/);
+	// A root that messaged only the second has not answered the first, whose short ID from before the second existed is its prefix.
+	assert.equal(answered({ id: "019b5a3c", fullId: ids[0] }, [ids[1]]), false);
+	assert.equal(answered({ id: "019b5a3c", fullId: ids[0] }, [ids[0]]), true);
+	assert.equal(answered({ id: "019b5a3c" }, [ids[1]]), true);
+});
+
 test("a notification bounds its result text and keeps its closing tag", async () => {
 	const root = await startRoot();
 	try {
@@ -237,6 +290,7 @@ test("collapsed, notifications show their result and Agent messages their sender
 		deliver({ id: "f00dcafe-0000", name }, treeEntries(rootId)[0], "followUp", "hello\n</agent-message>");
 		const message = await until(() => root.session.messages.findLast((entry) => entry.role === "custom" && entry.customType === "pi-agents" && entry.details.sender), "message");
 		assert.equal(renderNotice(root.session, message).trim(), '[pi-agents] from review "UI" (f00dcafe)\n\n hello\n </agent-message>');
+		assert.deepEqual(message.details.sender, { id: "f00dcafe", name, fullId: "f00dcafe-0000" });
 		assert.equal(renderNotice(root.session, message, { expanded: true }), undefined);
 		await root.session.waitForIdle();
 	} finally {
@@ -272,7 +326,7 @@ test("inputs that end because their owner went offline are reported in one write
 	assert.equal(existsSync(mailboxFile), false);
 	root.state.hold = gate();
 	const ids = [];
-	for (const name of ["first", "second"]) ids.push(idOf(await root.call({ action: "spawn", name, message: name })));
+	for (const name of ["first", "second"]) ids.push((await root.callResult({ action: "spawn", name, message: name })).details.id);
 	await root.waitBusy(2);
 	assert.equal(JSON.parse(readFileSync(mailboxFile, "utf8")).outbox.length, 2);
 	const file = root.session.sessionManager.getSessionFile();
@@ -281,8 +335,9 @@ test("inputs that end because their owner went offline are reported in one write
 	const reopened = await startRoot({}, file);
 	const offline = "Interrupted because you went offline.";
 	const reported = notificationsOf(reopened.session).filter((message) => message.details.results.some(({ body }) => body === offline));
+	const short = await shortIn(reopened);
 	assert.equal(reported.length, 1);
-	assert.equal(textOf(reported[0].content), ["first", "second"].map((name, index) => `<agent-result name="${name}" id="${ids[index]}" status="failed">\n${offline}\n</agent-result>`).join("\n\n"));
+	assert.equal(textOf(reported[0].content), ["first", "second"].map((name, index) => `<agent-result name="${name}" id="${short(ids[index])}" status="failed">\n${offline}\n</agent-result>`).join("\n\n"));
 	assert.equal(reported[0].details.delivery, "write");
 	assert.equal(reopened.session.isStreaming, false);
 	assert.deepEqual(reopened.state.rootMessages, []);
@@ -317,10 +372,10 @@ test("a result a wait holds when its owner goes offline is reported when the own
 	await root.session.prompt("hello");
 	const first = gate();
 	root.state.hold = first;
-	const done = idOf(await root.call({ action: "spawn", name: "done", message: "one" }));
+	const done = (await root.callResult({ action: "spawn", name: "done", message: "one" })).details.id;
 	await root.waitBusy(1);
 	root.state.hold = gate();
-	const running = idOf(await root.call({ action: "spawn", name: "running", message: "two" }));
+	const running = (await root.callResult({ action: "spawn", name: "running", message: "two" })).details.id;
 	await root.waitBusy(2);
 	const waiting = root.call({ action: "wait", target: ["done", "running"], timeout: 30 });
 	first.open();
@@ -330,10 +385,10 @@ test("a result a wait holds when its owner goes offline is reported when the own
 	await waiting.catch(() => {});
 
 	const reopened = await startRoot({}, file);
-	const [reported] = notificationsOf(reopened.session);
+	const [reported] = notificationsOf(reopened.session), short = await shortIn(reopened);
 	assert.equal(textOf(reported.content), [
-		`<agent-result name="done" id="${done}" status="completed">\nanswer:one|seen:one\n</agent-result>`,
-		`<agent-result name="running" id="${running}" status="failed">\nInterrupted because you went offline.\n</agent-result>`,
+		`<agent-result name="done" id="${short(done)}" status="completed">\nanswer:one|seen:one\n</agent-result>`,
+		`<agent-result name="running" id="${short(running)}" status="failed">\nInterrupted because you went offline.\n</agent-result>`,
 	].join("\n\n"));
 	await reopened.close();
 });
@@ -367,7 +422,8 @@ async function reopenAndSend(file) {
 test("read shows an Agent's latest entries oldest first, or one in full, also while it works and after its owner reopens", async () => {
 	const { file, id } = await answeredTwice();
 	const root = await startRoot({}, file);
-	const short = id.slice(0, 8);
+	// The root's own Session ID, a UUIDv7 of the same time, may share the first 8 characters.
+	const short = (await shortIn(root))(id);
 	const latest = await root.callResult({ action: "read", target: "worker", limit: 2 });
 	const { total } = latest.details;
 	const [question, answer] = latest.details.entries;

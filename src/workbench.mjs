@@ -139,8 +139,12 @@ export function conversation({ tui: T, pi, themes }, messages, { outputPad, work
 }
 
 const timeOf = s => Math.max(s.finishedAt ?? 0, Date.parse(s.updatedAt ?? '') || 0);
-const labelOf = s => s.name || s.title || s.id.slice(0, 8);
-const named = s => `"${labelOf(s)}"`;
+/** The shortest prefix of a Session's ID, at least 8 characters, that no other Session's ID starts with. */
+const shortOf = (s, sessions) => {
+  for (let n = 8; n < s.id.length; n++) { const p = s.id.slice(0, n); if (!sessions.some(o => o.id !== s.id && o.id.startsWith(p))) return p; }
+  return s.id;
+};
+export const labelOf = (s, sessions) => s.name || s.title || shortOf(s, sessions);
 const stateOf = s => (s.attention || s.status === 'blocked') ? 'attention' : (s.status === 'working' || s.agents > 0) ? 'working' : 'completed';
 
 export async function workbench({ pi: executable, root: piRoot, paths, sessionDir }) {
@@ -165,9 +169,9 @@ export async function workbench({ pi: executable, root: piRoot, paths, sessionDi
 
   const mention = s => {
     if (s.name && !/\s/.test(s.name)) return s.name;
-    for (let n = 8; n < s.id.length; n++) { const p = s.id.slice(0, n); if (!sessions.some(o => o.id !== s.id && o.id.startsWith(p))) return p; }
-    return s.id;
+    return shortOf(s, sessions);
   };
+  const named = s => `"${labelOf(s, sessions)}"`;
   const say = (text, color = 'dim') => { notice = text && theme.fg(color, `${{ warning: 'Warning: ', error: 'Error: ' }[color] ?? ''}${text}`); ui.requestRender(); };
 
   function rows() {
@@ -203,7 +207,7 @@ export async function workbench({ pi: executable, root: piRoot, paths, sessionDi
       : s.status === 'blocked' ? 'waiting for your answer'
       : s.status === 'unknown' ? 'running outside the workbench' : s.reply ?? '';
     if (s.agents > 0) act += `${act ? ' · ' : ''}${s.agents} ${s.agents === 1 ? 'agent' : 'agents'} running`;
-    const nw = Math.min(32, Math.max(12, Math.floor(w * 0.3))), fitted = T.truncateToWidth(labelOf(s), nw, '…', true);
+    const nw = Math.min(32, Math.max(12, Math.floor(w * 0.3))), fitted = T.truncateToWidth(labelOf(s, sessions), nw, '…', true);
     const name = s.main ? theme.fg('accent', fitted) : fitted;
     const right = theme.fg('dim', `  ${fmtDuration(Date.now() - timeOf(s), true).padStart(3)}`);
     const room = w - 6 - nw - T.visibleWidth(right);

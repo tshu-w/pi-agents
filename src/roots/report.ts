@@ -11,6 +11,9 @@ export interface ReportHooks {
 	host?: { socket: string; attached(): boolean; onChange(listener: () => void): void };
 }
 
+/** Whether the turn messaged `s`, among the full IDs it messaged: by its full ID, or by its short ID when the message lacks that. */
+export const answered = (s: Sender, sent: string[]) => sent.some(id => s.fullId ? id === s.fullId : id.startsWith(s.id));
+
 export function createReporter(pi: ExtensionAPI, hooks: ReportHooks): void {
 	const paths = statePaths(), sessionDir = resolveSessionDir();
 	let ctx: ExtensionContext | undefined, stream: { send(m: object): void; close(): void; end(ms: number): Promise<void> } | undefined;
@@ -107,7 +110,7 @@ export function createReporter(pi: ExtensionAPI, hooks: ReportHooks): void {
 		reply = settled.reply;
 		if (fromUser) { by = "user"; unanswered = []; }
 		else if (senders.length) { by = "agent"; unanswered.push(...senders); }
-		unanswered = unanswered.filter(s => !sent.some(id => id.startsWith(s.id)));
+		unanswered = unanswered.filter(s => !answered(s, sent));
 		fromUser = false; senders = []; sent = []; tools = new Map();
 		turn = { at: Date.now(), failed: !ev.aborted && settled.message?.stopReason === "error", by, ...(by === "agent" && { replied: unanswered.length === 0 }) };
 		changed();
