@@ -4,6 +4,8 @@ import type { Truncation } from "../output.ts";
 import type { Programs } from "../programs/programs.ts";
 import type { Agents } from "./agents.ts";
 import { TreeScheduler } from "./scheduler.ts";
+import { shortId } from "../../core/ids.ts";
+export { shortId };
 
 export const MESSAGE_TYPE = "pi-agents";
 export const TREE_ENTRY = "pi-agents-tree";
@@ -106,11 +108,6 @@ export function liveWork(node: AgentNode): number {
 	return n;
 }
 
-export function shortId(id: string, ids: Iterable<string>): string {
-	let len = Math.min(8, id.length), prefix = id.slice(0, len);
-	for (const other of ids) while (other !== id && len < id.length && other.startsWith(prefix)) prefix = id.slice(0, ++len);
-	return prefix;
-}
 
 export const programLabel = (p: AgentNode): string => {
 	const owner = p.ownerId === undefined ? undefined : nodes.get(p.ownerId);

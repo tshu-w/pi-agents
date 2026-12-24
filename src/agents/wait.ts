@@ -1,15 +1,11 @@
 import type { Notice, NotifiedResult } from "./registry.ts";
+import type { WaitEnd } from "../../core/wait-text.ts";
+export { type WaitEnd, waitText } from "../../core/wait-text.ts";
 
-export type WaitEnd = "ended" | "timedOut" | "interrupted" | "nothing";
 export interface Deferred { promise: Promise<void>; resolve(): void; }
 export interface HeldNotice { text: string; result: NotifiedResult; images?: NonNullable<Notice["images"]>; delivered?: boolean; settle?: () => void; }
 export interface Held { ids: Set<string>; notices: HeldNotice[]; }
 export interface Waitable { waits: Held[]; change(): Promise<void>; closing(): boolean; notify(text: string, notice: Notice): boolean | void; }
-
-export const waitText = (end: WaitEnd, what: string, still: string): string =>
-	end === "nothing" ? "Nothing to wait for."
-	: end === "ended" ? `All awaited ${what} have ended.`
-	: `${end === "timedOut" ? "Wait timed out." : "Wait interrupted by a new message."} ${still}`;
 
 export function deferred(): Deferred {
 	let resolve!: () => void;

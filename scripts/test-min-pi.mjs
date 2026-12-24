@@ -67,6 +67,8 @@ try {
 	};
 	// Pi's packages of one release, resolved afresh, as Pi's own dependencies differ by release.
 	const devDependencies = { ...pkg.devDependencies, "@earendil-works/pi-coding-agent": version };
+	// Pi Roam has releases of its own and only the Roam plugin's tests (roam/) take it: left out here.
+	delete devDependencies["@earendil-works/pi-roam"];
 	for (const name of Object.keys(devDependencies)) if (name.startsWith("@earendil-works/")) devDependencies[name] = version;
 	// Older releases take Pi's other packages by caret ranges, which would resolve to the latest ones: each of them, at any
 	// depth, that has a release of this version takes it.
