@@ -82,7 +82,7 @@ settings for the limits (fixed 3/8), `environment` (Roam has none), usage forwar
 
 ## Tests
 
-`npm test` (testHarness, faux model, settings followed from the agent thing; fixture plugin `tests/fixtures/roam-parker`
+`npm run test:roam` in a source checkout, after `npm run link:roam` (testHarness, faux model, settings followed from the agent thing; fixture plugin `tests/fixtures/roam-parker`
 parks a tool until `Steered`). Ported from pi-agents `tests/agents.test.mjs` and pd `test/agents.test.ts`:
 
 | Case here | From |

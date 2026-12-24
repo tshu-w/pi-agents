@@ -41,7 +41,8 @@
     "test:min-pi": "node scripts/test-min-pi.mjs",
     "test:roam": "node scripts/roam-outside.mjs --check && node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register --test --test-concurrency=1 --test-timeout=300000 \"roam/test/*.test.ts\"",
     "check:roam": "tsc -p roam/tsconfig.json && pi-roam plugin check .",
-    "link:roam": "node scripts/roam-outside.mjs"
+    "link:roam": "node scripts/roam-outside.mjs",
+    "check:roam:pack": "node scripts/check-roam-pack.mjs"
   },
   "dependencies": {
     "@lydell/node-pty": "^1.2.0-beta.15",

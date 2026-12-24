@@ -41,7 +41,8 @@ Plain `pd` starts Pi as an Agent that can delegate the same way. Set limits, the
 
 `roam/` is a Pi Roam plugin, `tshuw.agents`, with the `agent` tool on Roam sessions: owned Agents are the session's
 subagents, root Agents are other sessions. It shares `core/` with the Pi extension. See [docs/roam/roam.md](docs/roam/roam.md)
-and [docs/roam/disown.md](docs/roam/disown.md); `npm run link:roam`, then `npm run test:roam`.
+and [docs/roam/disown.md](docs/roam/disown.md). Its tests run in a source checkout, on Node 26.15.1 or later:
+`npm run link:roam`, then `npm run test:roam`.
 
 ## Limitations
 

@@ -22,6 +22,20 @@ jobs:
       - run: npm run typecheck
       - run: npm run test:min-pi
 
+  roam:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "26.15.1"
+          package-manager-cache: false
+      - run: npm ci
+      - run: npm run link:roam
+      - run: npm run check:roam
+      - run: npm run test:roam
+      - run: npm run check:roam:pack
+
   latest-pi:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     continue-on-error: true
