@@ -37,6 +37,12 @@ Ask it in plain words, such as "review each package in the background". It start
 
 Plain `pd` starts Pi as an Agent that can delegate the same way. Set limits, the extensions that child Agents load, and `messageUser`, whether the main Agent speaks to the user only through `message_user`, under `"pi-agents"` in `settings.json`. See [SPEC §8](docs/SPEC.md#8-configuration).
 
+## Pi Roam
+
+`roam/` is a Pi Roam plugin, `tshuw.agents`, with the `agent` tool on Roam sessions: owned Agents are the session's
+subagents, root Agents are other sessions. It shares `core/` with the Pi extension. See [docs/roam/roam.md](docs/roam/roam.md)
+and [docs/roam/disown.md](docs/roam/disown.md); `npm run link:roam`, then `npm run test:roam`.
+
 ## Limitations
 
 - An Agent can be open in only one Pi instance at a time; quit the other or `pd attach` to it.

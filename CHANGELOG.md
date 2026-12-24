@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- A Pi Roam plugin in `roam/` (`tshuw.agents`): the `agent` tool on Roam sessions, with `wait`, slots, and `disown` to other sessions.
+
 ### Changed
 
 - The `agent` and `program` tools add usage guidelines to the system prompt again.

@@ -1,0 +1,9 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "tshuw.agents",
+	"version": "0.8.1",
+	"title": "Agents",
+	"description": "Hand work to agents that run in the background and report back.",
+	"icon": "lan",
+	"requires": ["pi.harness", "pi.sessions", "pi.subagents"]
+}

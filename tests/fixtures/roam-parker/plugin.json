@@ -1,0 +1,9 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "tshuw.agents-parker",
+	"version": "0.0.0",
+	"title": "Agents parker (test)",
+	"description": "Test fixture: a tool that parks until a steer reaches its conversation.",
+	"icon": "science",
+	"requires": ["pi.harness"]
+}
