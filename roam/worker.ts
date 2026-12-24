@@ -28,7 +28,7 @@ import {
 } from "@earendil-works/pi-roam/v1/worker/harness";
 import { AGENT_TOOL, agentTool, finishInterrupt } from "./agent-tool.ts";
 import { agentsPlugin } from "./plugin.ts";
-import { AgentsDoc, gateWakes, registering, type State, stateIn, steerWakes } from "./state.ts";
+import { AgentsDoc, ownedAgentOf, gateWakes, registering, type State, stateIn, steerWakes } from "./state.ts";
 import { Anchor, inputTask, reconcile, type Sources, wake } from "./tasks.ts";
 import { DEFAULT_LIMITS, GUIDELINES, MAIN_GUIDELINES, sendersFor } from "./text.ts";
 
@@ -55,7 +55,7 @@ export default defineFacet((host) => {
 						return main ? MAIN_GUIDELINES : GUIDELINES;
 					}),
 				],
-				// Roam's own `senders` section names its subagent send; where `agent` is offered, `agent`'s send instead.
+				// Roam's own `senders` section names its subagent send; for the plugin's own Agents, `agent`'s send instead.
 				wraps: [
 					{
 						kind: "section",
@@ -64,8 +64,10 @@ export default defineFacet((host) => {
 							...senders,
 							render: async (input, context) => {
 								const text = await senders.render(input, context);
-								const offered = input.agent.tools.some((tool) => tool.name === AGENT_TOOL);
-								return text === undefined || !offered ? text : sendersFor(text);
+								if (text === undefined || !input.agent.tools.some((tool) => tool.name === AGENT_TOOL)) return text;
+								// The plugin's own Agents only: Roam's own subagents reach their main conversation by Roam's send.
+								const state = await input.read.snapshot(AgentsDoc, context);
+								return state && ownedAgentOf(state, String(input.conversationId)) ? sendersFor(text) : text;
 							},
 						}),
 					},

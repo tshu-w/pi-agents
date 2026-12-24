@@ -117,8 +117,8 @@ viewer/TUI cases (Roam's UI); prompt cache warming (Roam's); restart cut-off cas
   alone, so an Agent waiting on its own Agents is not told "Don't wait"), verbatim; rule 4 dropped. Rendered where the
   conversation's offered tools include `agent`.
 - **senders**: Roam's own `senders` section tells a subagent to use `pi__subagents__tools__send` for questions and
-  notes. Where `agent` is offered, the plugin wraps that section (Durable's section wrap) and names `agent` with `send`
-  instead (`sendersFor`); the rest of the text, and a text of another shape, stay as Roam writes them. No tool changes.
+  notes. For the plugin's own Agents (offered `agent`), the plugin wraps that section (Durable's section wrap) and names `agent` with `send`
+  instead (`sendersFor`); the rest of the text, a text of another shape, and every other conversation (the main one, Roam's own subagents) stay as Roam writes them. No tool changes.
 - **Calls in one reply**: a call other than `spawn` waits for the `agent` calls before it (`callsBefore`), then reads
   state and settings; after such calls it waits up to `REGISTERED_MS` for the settings to name every Agent the caller
   owns whose `addAgent` answered (`settingsShowing`): a spawn and sends to it in one reply reach it, as in pi-agents and pd.

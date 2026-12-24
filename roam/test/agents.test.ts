@@ -716,3 +716,10 @@ it("an Agent's senders section names agent's send, not Roam's subagent send", { 
 	assert.match(senders, /`agent` with `send` is for questions and notes while you work/);
 	assert.doesNotMatch(senders, /pi__subagents__tools__send/);
 });
+
+it("a conversation offered agent that is no Agent of the plugin keeps Roam's senders text", { timeout: 90_000 }, async () => {
+	await act({ action: "list" });
+	// The main conversation: offered agent, no Agent of the plugin.
+	const main = effective(raw.at(-1)!);
+	assert.match(main.sections.get("senders")!, /pi__subagents__tools__send/);
+});

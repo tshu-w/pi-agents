@@ -30,7 +30,7 @@ None.
 - Plugin description (`plugin.json`, README): "Hand work to agents that run in the background and report back."
 - Section `agent_guidelines`, only where the model is offered `agent`: pi-agents' `promptGuidelines` (4 lines), and in the session's main conversation also `main-agent.md` rules 1–3 (as pi-agents gives `main-agent.md` to the main agent only), verbatim as "- " bullets; rule 4 dropped.
 - R3, verbatim from pi-agents: the `wait` clause, `wait(target?, timeout?)`, `target` and `timeout` parameters, the wait results ("Nothing to wait for.", "All awaited Agents have ended.", "Wait timed out. Still running: …", "Wait interrupted by a new message. Still running: …"), and the limits 7/16 in the description.
-- Roam's `senders` section: where `agent` is offered, its sentence "`pi__subagents__tools__send` is for questions and
+- Roam's `senders` section: for the plugin's own Agents, its sentence "`pi__subagents__tools__send` is for questions and
   notes while you work, never the result." reads "`agent` with `send` is for questions and notes while you work, never
   the result."; the rest unchanged.
 
