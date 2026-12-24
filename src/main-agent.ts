@@ -17,8 +17,8 @@ export function turnNote(branch: SessionEntry[]): string {
 	if (before?.type !== "message" || before.message.role !== "assistant" || before.message.stopReason === "toolUse") return "";
 	const last = inputs.findLastIndex(e => e.type === "message" && e.message.role === "user");
 	if (last < 0) return "";
-	const sent = inputs.slice(last + 1).filter(e => e.type === "message" && e.message.role === "toolResult"
-		&& e.message.toolName === MESSAGE_USER_TOOL_NAME && !e.message.isError
+	// Any tool's successful result with `details.toUser` is a message to the user, as a client's own tool's is.
+	const sent = inputs.slice(last + 1).filter(e => e.type === "message" && e.message.role === "toolResult" && !e.message.isError
 		&& typeof (e.message.details as { toUser?: { text?: unknown } } | undefined)?.toUser?.text === "string").length;
 	return `\n\n[User last wrote at ${localTime((inputs[last] as Extract<SessionEntry, { type: "message" }>).message.timestamp)}.${sent ? ` You have sent the user ${sent} message${sent === 1 ? "" : "s"} since then.` : ""}]`;
 }

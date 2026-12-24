@@ -71,6 +71,11 @@ test("an input no user wrote that wakes a main Agent with message_user says when
 	assert.equal(turnNote([user, answer]), "\n\n[User last wrote at 2026-12-11 20:46.]");
 	assert.equal(turnNote([user, calling, told, answer]), "\n\n[User last wrote at 2026-12-11 20:46. You have sent the user 1 message since then.]");
 	assert.equal(turnNote([user, calling, told, calling, told, answer]), "\n\n[User last wrote at 2026-12-11 20:46. You have sent the user 2 messages since then.]");
+	// Any tool whose successful result has `details.toUser`, as a client's own tool for reaching the user, counts; a failed one does not.
+	const viaClient = entry({ role: "toolResult", toolName: "telegram", isError: false, details: { toUser: { text: "Hi" } } });
+	const failed = entry({ role: "toolResult", toolName: "telegram", isError: true, details: { toUser: { text: "Hi" } } });
+	const other = entry({ role: "toolResult", toolName: "telegram", isError: false, details: {} });
+	assert.equal(turnNote([user, calling, viaClient, calling, failed, calling, other, answer]), "\n\n[User last wrote at 2026-12-11 20:46. You have sent the user 1 message since then.]");
 	// Mid-turn, after the user's own input, or before the user wrote, nothing.
 	for (const branch of [[user, calling, told], [user, answer, user], [answer]]) assert.equal(turnNote(branch), "");
 
