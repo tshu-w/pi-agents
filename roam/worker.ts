@@ -30,7 +30,7 @@ import { AGENT_TOOL, agentTool, finishInterrupt } from "./agent-tool.ts";
 import { agentsPlugin } from "./plugin.ts";
 import { AgentsDoc, gateWakes, registering, type State, stateIn, steerWakes } from "./state.ts";
 import { Anchor, inputTask, reconcile, type Sources, wake } from "./tasks.ts";
-import { DEFAULT_LIMITS, GUIDELINES, MAIN_GUIDELINES } from "./text.ts";
+import { DEFAULT_LIMITS, GUIDELINES, MAIN_GUIDELINES, sendersFor } from "./text.ts";
 
 export default defineFacet((host) => {
 	contribute(host, agentsPlugin.id("agents"), (self) => {
@@ -54,6 +54,21 @@ export default defineFacet((host) => {
 						const main = now?.known === true && now.main === conversationKey(conversationId);
 						return main ? MAIN_GUIDELINES : GUIDELINES;
 					}),
+				],
+				// Roam's own `senders` section names its subagent send; where `agent` is offered, `agent`'s send instead.
+				wraps: [
+					{
+						kind: "section",
+						section: "senders",
+						wrap: (senders) => ({
+							...senders,
+							render: async (input, context) => {
+								const text = await senders.render(input, context);
+								const offered = input.agent.tools.some((tool) => tool.name === AGENT_TOOL);
+								return text === undefined || !offered ? text : sendersFor(text);
+							},
+						}),
+					},
 				],
 				tasks: [Anchor, Input],
 				hooks: [

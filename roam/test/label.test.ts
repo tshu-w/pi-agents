@@ -98,3 +98,16 @@ it("a root Agent's model: by the caller's catalog, else the provider's name from
 	assert.equal(rootModelLabel(models, { provider: "p9", model: "m", thinking: "high" }, "Theirs"), "Theirs/m");
 	assert.equal(rootModelLabel(models, { provider: "p9", model: "m", thinking: "high" }, undefined), "p9/m");
 });
+
+it("Roam's senders section points an Agent at agent's send; another text is kept as it is", async () => {
+	const { sendersFor } = await import("../text.ts");
+	const roam =
+		"Each input starts with a <sender> block. As a subagent, your final answer is your report to the main agent: put " +
+		"the result there; `pi__subagents__tools__send` is for questions and notes while you work, never the result.";
+	assert.equal(
+		sendersFor(roam),
+		"Each input starts with a <sender> block. As a subagent, your final answer is your report to the main agent: put " +
+			"the result there; `agent` with `send` is for questions and notes while you work, never the result.",
+	);
+	assert.equal(sendersFor("Something else."), "Something else.");
+});

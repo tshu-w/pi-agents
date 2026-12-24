@@ -706,3 +706,13 @@ it(
 		assert.ok(!agent.tools.has("message_user"), [...agent.tools].join(","));
 	},
 );
+
+it("an Agent's senders section names agent's send, not Roam's subagent send", { timeout: 90_000 }, async () => {
+	agentRule = (tail) => (said(tail, "T:omega") ? say("o") : undefined);
+	await act({ action: "spawn", name: "omega", message: "T:omega" });
+	await reportsOf("omega", 1);
+	const agent = effective(raw.find((r) => r.some((m) => m.role === "user" && textOf(m).includes("T:omega")))!);
+	const senders = agent.sections.get("senders")!;
+	assert.match(senders, /`agent` with `send` is for questions and notes while you work/);
+	assert.doesNotMatch(senders, /pi__subagents__tools__send/);
+});

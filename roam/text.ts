@@ -88,3 +88,12 @@ export const ambiguousProvider = (name: string, model: string, ids: readonly str
 	const listed = refs.length > 1 ? `${refs.slice(0, -1).join(", ")} or ${refs.at(-1)}` : refs.join("");
 	return `Several providers named "${name}" have ${model}. Name the provider by its id: ${listed}.`;
 };
+
+/** The sentence of Roam's `senders` section (harness/senders.ts, 1.10 and 1.11) that names its subagent send. */
+const ROAM_SUBAGENT_SEND = "`pi__subagents__tools__send` is for questions and notes while you work, never the result.";
+/**
+ * Roam's `senders` text for a conversation offered `agent`: its subagent send named as `agent`'s; another text
+ * (another Roam's) as it is.
+ */
+export const sendersFor = (text: string) =>
+	text.replace(ROAM_SUBAGENT_SEND, "`agent` with `send` is for questions and notes while you work, never the result.");
