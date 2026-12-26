@@ -177,9 +177,12 @@ export function agentTool(sources: Sources, Input: ReturnType<typeof inputTask>)
 			const waited = params.action !== "spawn" && (await callsBefore(api, context));
 			const state = await readState(api, context);
 			const self = selfOf(state, String(api.conversationId));
-			const settings = waited
-				? await settingsShowing(sources, state, self, context)
-				: await knownSettings(sources, context);
+			// After calls before it in the reply, or a spawn earlier in a code-mode script (a nested call, which no tool slot
+			// of the reply shows): the caller's own Agents the registry named are in the settings it reads.
+			const settings =
+				waited || params.action !== "spawn"
+					? await settingsShowing(sources, state, self, context)
+					: await knownSettings(sources, context);
 			const targets =
 				params.target === undefined ? undefined : Array.isArray(params.target) ? params.target : [params.target];
 			const all = () => visible(api, open, settings, state, self, context);
