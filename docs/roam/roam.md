@@ -145,3 +145,13 @@ viewer/TUI cases (Roam's UI); prompt cache warming (Roam's); restart cut-off cas
   wait gives its slot up and lists `waiting`, slots and input limit at 7/16, slot functions (`roam/test/slots.test.ts`).
   Skipped: pi-agents' offline/reload and held-notice retry cases (no offline owners or held notices in Roam), its
   TreeScheduler abort interleavings (Durable commits serialize them), pd's `-p` and Program cases (R5).
+
+## Restarts
+
+`roam/test/restart.test.ts` restarts the session's worker (`h.restart`) mid-work: a running input resumes and reports
+once; a follow-up asleep at a busy Agent's gate gets its own turn; an owned Agent's parked `wait` stays parked with its slot
+given up and ends once its Agent ended; an interrupt cut off after its stored intent is finished at the next open (the turn
+stopped and the inputs gone before the held model call returns, a queued follow-up never entering); and the next open
+forgets an input, a wait and a park whose task is gone. Not covered: a spawn cut off around registration (orphan sweep), a
+wait waiting for its slot back (`resume`), an input queued for a slot, and root Agents (another session's worker). Each
+restart waits about 30 s: the test harness drains the old worker's held model call.
