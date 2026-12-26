@@ -123,6 +123,10 @@ viewer/TUI cases (Roam's UI); prompt cache warming (Roam's); restart cut-off cas
   state and settings; after such calls it waits up to `REGISTERED_MS` for the settings to name every Agent the caller
   owns whose `addAgent` answered (`settingsShowing`): a spawn and sends to it in one reply reach it, as in pi-agents and pd.
 
+## Code mode scripts
+
+- Scripts call the tool as `tools.agent({ action, ... })` and get its details as the value (its output type); `wait` in a script parks the script. Models may not know the call shape: Roam lists no signature for a direct tool (not in `api()`, only its result type in the codemode section), so they may pick Roam's own subagent tools instead. No guideline covers it.
+
 ## R3: wait, slots, input limit
 
 - **Limits**: `DEFAULT_LIMITS` in `roam/text.ts`, 7 slots and 16 outstanding inputs per tree (the user's pi-agents
