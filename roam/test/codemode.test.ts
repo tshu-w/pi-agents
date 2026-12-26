@@ -233,7 +233,7 @@ it("a script spawns three Agents at once with Promise.all; each reports to the m
 		const result = lastScript()!;
 		assert.equal(result.isError, false);
 		for (const name of ["p1", "p2", "p3"])
-			assert.match(result.text, new RegExp(`Agent ${name} \\([0-9]+\\) started\\.`));
+			assert.match(result.text, new RegExp(`"name":"${name}"`));
 		// All three work at once: each is in a model call before any answers.
 		await poll(async () => ["p1", "p2", "p3"].every((name) => requests.some((tail) => said(tail, `T:${name}`))));
 	} finally {
@@ -263,7 +263,7 @@ it("a script's wait parks the script until its Agent ended, then returns the wai
 	}
 	const result = lastScript()!;
 	assert.equal(result.isError, false);
-	assert.match(result.text, /All awaited Agents have ended\./);
+	assert.match(result.text, /\{"pending":\[\]\}/);
 	await allEnded();
 	assert.equal(Object.keys((await state()).waits ?? {}).length, 0);
 });

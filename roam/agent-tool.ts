@@ -9,6 +9,7 @@ import {
 	type Context,
 	described,
 	int,
+	lit,
 	num,
 	obj,
 	oneOf,
@@ -17,6 +18,7 @@ import {
 	type SessionId,
 	str,
 	union,
+	unknown,
 	until,
 	withTicks,
 } from "@earendil-works/pi-roam/v1";
@@ -89,10 +91,33 @@ import { type Entry, history, listItems, modelLabel, readState, resolve, type Se
 
 export const AGENT_TOOL = "agent";
 
+/** A result: its text for the model, its details also as what a code-mode script gets (`OUTPUT`). */
 const text = (value: string, details: object): ToolExecutionResult => ({
 	output: [{ type: "text", text: value }],
 	details: details as never,
+	structuredOutput: details as never,
 });
+
+/** An Agent as `wait` and `list` name it. */
+const Named = obj({ id: str(), name: str() });
+/**
+ * What a code-mode script gets from `agent`: each action's details (spawn, send, a write, wait, list, read, interrupt),
+ * so a script names the Agents it spawned by their `name` or `id`. A direct call's model reads its text alone.
+ */
+const OUTPUT = union([
+	obj({ id: str(), name: str(), queued: opt(bool()) }),
+	obj({ id: str(), queued: opt(bool()) }),
+	obj({ ids: arr(str()) }),
+	obj({ pending: arr(Named), timedOut: opt(lit(true)), interrupted: opt(lit(true)) }),
+	obj({
+		total: int(),
+		agents: arr(obj({ id: str(), name: str(), ownerId: opt(str()), state: str() })),
+		fullOutputPath: opt(str()),
+	}),
+	obj({ id: str(), total: int(), shown: int(), offset: int(), entries: arr(unknown()) }),
+	obj({ id: str(), entryId: str() }, { open: true }),
+	obj({ id: str(), interrupted: bool() }),
+]);
 
 export function rejectFields(params: Record<string, unknown>, action: string, fields: string[]): void {
 	const present = fields.filter((field) => params[field] !== undefined);
@@ -158,6 +183,7 @@ export function agentTool(sources: Sources, Input: ReturnType<typeof inputTask>)
 		direct: true,
 		description: description(maxConcurrent, maxOutstanding),
 		parameters: parameters as never,
+		structuredOutputSchema: OUTPUT as never,
 		outputLimits: NOTICE_LIMITS,
 		// A `wait` stopped while parked: it waits no more, nor holds its slot away.
 		cancel: async (_raw, api, context) => {
