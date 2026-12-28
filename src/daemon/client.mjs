@@ -3,7 +3,7 @@ import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
-import { executableOnPath } from '../pi.mjs';
+import { nodeForLaunch } from '../pi.mjs';
 import { fault, prepareDirectory } from '../roots/paths.mjs';
 import { request } from '../roots/transport.mjs';
 import { SEND_TIMEOUT_MS } from './router.mjs';
@@ -25,7 +25,9 @@ export async function ensureDaemon(paths, { sessionDir, signal = undefined }) {
     try {
       const info = await log.stat();
       if (!info.isFile() || info.uid !== process.getuid() || (info.mode & 0o077)) throw new Error('Daemon log must be a private regular file');
-      child = spawn(executableOnPath('node', process.execPath), [fileURLToPath(new URL('../../bin/daemon.mjs', import.meta.url)), sessionDir], {
+      const node = await nodeForLaunch();
+      signal?.throwIfAborted();
+      child = spawn(node, [fileURLToPath(new URL('../../bin/daemon.mjs', import.meta.url)), sessionDir], {
         cwd: paths.runtime, detached: true, stdio: ['ignore', log.fd, log.fd],
       });
       child.on('error', e => { launchError = e; });

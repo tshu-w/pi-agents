@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { createRouter } from '../src/daemon/router.mjs';
 import { createSessions } from '../src/daemon/sessions.mjs';
 import { hostStatus, settledHosts, startHost } from '../src/host/client.mjs';
-import { executableOnPath, piLaunch } from '../src/pi.mjs';
+import { executableOnPath, nodeForLaunch, piLaunch } from '../src/pi.mjs';
 import { findRoot } from '../src/roots/discovery.mjs';
 import { acquireLock, pruneLocks, reserve } from '../src/roots/locks.mjs';
 import { fault, parseJsonlBranch, prepareDirectory, statePaths } from '../src/roots/paths.mjs';
@@ -75,6 +75,8 @@ const router = createRouter({
       const model = await savedModel(root.sessionFile, combined);
       if (isAbsolute(launch.args[0] ?? '')) {
         if (!existsSync(launch.command) || !existsSync(launch.args[0])) launch = { ...launch, ...piLaunch(launch.args[0], launch.args.slice(1), launch.env) };
+        // The sender's Node, when it is Node, may no longer start, as after an upgrade removed a library it links.
+        if (isAbsolute(launch.args[0] ?? '')) { launch = { ...launch, command: await nodeForLaunch(launch.env, launch.command) }; combined.throwIfAborted(); }
       } else if (!existsSync(launch.command)) launch = { ...launch, command: executableOnPath('pi', launch.command, launch.env) };
       const args = [...launch.args, '--session', root.sessionFile, ...(model ? ['--model', `${model.provider}/${model.modelId}`] : [])];
       const socket = await startHost(paths, { pi: launch.command, args, cwd: root.cwd, env: launch.env });

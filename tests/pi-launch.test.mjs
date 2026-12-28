@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { executableOnPath, findExecutableOnPath, notePiPackage, piLaunch, piPackage } from '../src/pi.mjs';
+import { executableOnPath, findExecutableOnPath, nodeForLaunch, notePiPackage, piLaunch, piPackage } from '../src/pi.mjs';
 import { PI_PACKAGE } from './pi.mjs';
 
 const PACKAGE = '@earendil-works/pi-coding-agent';
@@ -182,4 +182,29 @@ test('a probe given a directory runs Pi there, leaving the caller\'s project as 
   // Named relative to the caller, as its own check reads it.
   assert.equal(realpathSync(piPackage('../bin/pi', process.env, { cwd: elsewhere })), realpathSync(PI_PACKAGE));
   assert.equal(readFileSync(join(project, '.pi/commands/a.md'), 'utf8'), 'a');
+});
+
+test('another process starts with this process\'s Node while it still runs, else with the Node on PATH', async t => {
+  const dir = mkdtempSync('/tmp/pa-launch-');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bin = join(dir, 'bin'), own = join(dir, 'own');
+  mkdirSync(bin); mkdirSync(own);
+  const script = (path, code) => writeFileSync(path, `#!/bin/sh\nexit ${code}\n`, { mode: 0o755 });
+  script(join(bin, 'node'), 0);
+  // A copy of Node named after its program, as a launcher makes one, that still starts.
+  script(join(own, 'pi-agents'), 0);
+  assert.equal(await nodeForLaunch({ PATH: bin }, join(own, 'pi-agents')), join(own, 'pi-agents'));
+  // Once it no longer starts, as when a library it links was removed, the Node on PATH.
+  script(join(own, 'pi-agents'), 134);
+  assert.equal(await nodeForLaunch({ PATH: bin }, join(own, 'pi-agents')), join(bin, 'node'));
+  // With no Node on PATH, this process's.
+  assert.equal(await nodeForLaunch({ PATH: '' }, join(own, 'pi-agents')), join(own, 'pi-agents'));
+  // A PATH entry for the same broken file is passed over.
+  symlinkSync(join(own, 'pi-agents'), join(own, 'node'));
+  const other = join(dir, 'other'); mkdirSync(other); script(join(other, 'node'), 0);
+  assert.equal(await nodeForLaunch({ PATH: [own, other].join(':') }, join(own, 'pi-agents')), join(other, 'node'));
+  rmSync(join(own, 'node'));
+  // Gone, the Node on PATH.
+  rmSync(join(own, 'pi-agents'));
+  assert.equal(await nodeForLaunch({ PATH: bin }, join(own, 'pi-agents')), join(bin, 'node'));
 });

@@ -1,5 +1,5 @@
 import { accessSync, constants, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
@@ -24,6 +24,21 @@ export function executableOnPath(name, current, env = process.env) {
   const id = name === 'pi' ? c => piPackage(c, env, { override: false }) : realpathSync;
   return findExecutableOnPath(name, env, existsSync(current) ? c => id(c) === id(current) : undefined) ?? current;
 }
+
+/**
+ * The Node to start another process with: this process's, while it still starts, so that a copy of Node named after its
+ * program keeps its name; else, as when a library it links was removed by an upgrade, the Node on PATH.
+ */
+export async function nodeForLaunch(env = process.env, current = process.execPath) {
+  const command = executableOnPath('node', current, env);
+  // Taken before the check, so that an upgrade that relinks it meanwhile does not hide the new Node.
+  const broken = existsSync(command) ? realpathSync(command) : undefined;
+  if (await starts(command, env)) return command;
+  // A PATH entry for the same file does not start either.
+  return findExecutableOnPath('node', env, c => realpathSync(c) !== broken) ?? command;
+}
+
+const starts = (node, env) => new Promise(done => execFile(node, ['--version'], { env, timeout: 10_000, killSignal: 'SIGKILL' }, e => done(!e)));
 
 export function piLaunch(cli, args, env = process.env) {
   const command = executableOnPath('pi', cli, env);

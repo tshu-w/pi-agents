@@ -25,6 +25,7 @@
 
 ### Fixed
 
+- A host, the daemon, and a woken root Agent start with the Node on `PATH` when the Node of the process starting them no longer starts, as after an upgrade removed a library it links; while it starts, they keep it, so a copy of Node named after its program keeps its name.
 - `pd` finds Pi when `pi` on PATH is a script that starts it, as with the official installer, Nix, or a user's own wrapper, at once when `PI_PACKAGE_DIR` names Pi's package; it remembers Pi's answer for a day, until that package is gone, or until a session of another Pi has started.
 
 ## [0.8.1] - 2026-12-16

@@ -5,7 +5,7 @@ import net from 'node:net';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
-import { executableOnPath } from '../pi.mjs';
+import { nodeForLaunch } from '../pi.mjs';
 import { canonicalPath } from '../roots/locks.mjs';
 import { fault, prepareDirectory } from '../roots/paths.mjs';
 import { FRAME, frame, json, readFrames } from './frames.mjs';
@@ -73,7 +73,7 @@ export async function startHost(paths, { pi, args, cwd, cols = 120, rows = 40, e
   const log = await open(paths.hostLog, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
   let child, failure;
   try {
-    child = spawn(executableOnPath('node', process.execPath), [HOST], {
+    child = spawn(await nodeForLaunch(env), [HOST], {
       cwd, detached: true, stdio: ['ignore', log.fd, log.fd],
       env: { ...env, PI_AGENTS_HOST_CONFIG: JSON.stringify({ pi, args, cwd, cols, rows, waitForTerminal }) },
     });
