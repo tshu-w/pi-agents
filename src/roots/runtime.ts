@@ -172,8 +172,10 @@ export function createRootRuntime(pi: ExtensionAPI, hooks: RootHooks) {
 				// note this Pi again; the daemon finds pi on PATH if it is gone by then. The package the extension imports may be
 				// its own dependency, so the CLI this process runs comes first.
 				const cliIn = (dir: string) => { const bundled = join(dir, "dist/bundle/cli.js"); return existsSync(bundled) ? bundled : join(dir, "dist/cli.js"); };
-				const other = next()?.dir;
-				const cli = other && other !== piDir ? cliIn(other) : ownCli ?? cliIn(getPackageDir());
+				const other = next()?.dir, newer = other !== undefined && other !== piDir;
+				const cli = newer ? cliIn(other) : ownCli ?? cliIn(getPackageDir());
+				// Pi's override of its package directory names this one.
+				if (newer && env.PI_PACKAGE_DIR) env.PI_PACKAGE_DIR = other;
 				const launch = { command: executableOnPath("node", process.execPath, env), args: [cli, "-e", ext], env };
 				return sendViaDaemon(paths, message, { sessionDir, launch, signal });
 			};

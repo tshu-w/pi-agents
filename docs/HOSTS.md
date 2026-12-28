@@ -125,7 +125,7 @@ A detached Session that is out of date exits after 5 minutes with no turn or `!`
 
 Each switch adds a line to `host.log` once the Session has opened again and ended its first turn there, or stopped before one: why it switched, the time from finding it out of date to the exit, how many background commands the exit stopped, the time from the exit to opening again, and the prompt cache tokens that turn read and wrote, if it had one.
 
-A `pd --mode rpc` from an older pi-agents version reports a command refused during a switch as failed, with the refusal as its error.
+Known limitations: a `pd --mode rpc` from an older pi-agents version reports a command refused during a switch as failed, with the refusal as its error; a `pd --mode rpc` that starts just as its Session exits may stop with "Pi stopped before the Session was ready", and a new one opens the Session again; a `!` command an extension runs itself, not through Pi, keeps the Session from switching only if that extension answers `session:busy` as busy.
 
 ## 7. Platform
 

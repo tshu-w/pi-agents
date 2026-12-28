@@ -22,7 +22,7 @@ const { createRootRuntime, createReporter, treeChanged, treeIdle } = globalThis.
 /** Starts a root runtime on `manager` whose Session holds the messages `inSession` names. */
 async function startRuntime(t, manager, receive = () => {}, { inSession = () => [], isTreeIdle = () => true } = {}) {
 	const events = new Map();
-	const runtime = createRootRuntime({ on: (event, handler) => events.set(event, handler), getSessionName: () => undefined }, {
+	const runtime = createRootRuntime({ on: (event, handler) => events.set(event, handler), getSessionName: () => undefined, getAllTools: () => [{ name: "agent", sourceInfo: { path: "/agents/index.ts" } }] }, {
 		receivedIds: inSession,
 		treeIdle: isTreeIdle,
 		receive,
@@ -237,4 +237,28 @@ test("a server closing before it reads a request answers that it was not invoked
 	await closed;
 	assert.deepEqual(JSON.parse(reply), { ok: false, error: { code: "SERVER_CLOSED", message: "Server is closing; request was not invoked", uncertainDelivery: false } });
 	assert.equal(accepted, 0);
+});
+
+test("a root whose Pi is out of date wakes another with the Pi a later Session ran, named also where Pi's override names one", async (t) => {
+	const { writeFileSync, mkdirSync } = await import("node:fs");
+	const next = join(home, "next-pi");
+	mkdirSync(next, { recursive: true });
+	writeFileSync(join(next, "package.json"), JSON.stringify({ name: "@earendil-works/pi-coding-agent", version: "0.0.1-next" }));
+	const launches = [];
+	const daemon = await listen(statePaths().daemon, {
+		status: () => ({ ready: true }),
+		accept: (message, { launch }) => { launches.push(launch); return { accepted: true, messageId: message.id }; },
+	});
+	t.after(() => daemon.close());
+	const saved = process.env.PI_PACKAGE_DIR;
+	t.after(() => { if (saved === undefined) delete process.env.PI_PACKAGE_DIR; else process.env.PI_PACKAGE_DIR = saved; });
+	const { runtime } = await startRuntime(t, pi.SessionManager.create(home, join(home, "sessions")));
+	process.env.PI_PACKAGE_DIR = "/old/pi";
+	await runtime.send({ id: "woken", label: "woken" }, "followUp", "hello");
+	assert.notEqual(launches[0].args[0], join(next, "dist/cli.js"));
+	assert.equal(launches[0].env.PI_PACKAGE_DIR, "/old/pi");
+	mkdirSync(join(statePaths().state, "pi"), { recursive: true });
+	writeFileSync(join(statePaths().state, "pi", "seen.json"), JSON.stringify({ dir: next, id: "later" }));
+	await runtime.send({ id: "woken", label: "woken" }, "followUp", "hello");
+	assert.deepEqual([launches[1].args[0], launches[1].env.PI_PACKAGE_DIR], [join(next, "dist/cli.js"), next]);
 });
