@@ -170,7 +170,7 @@ export function createRootRuntime(pi: ExtensionAPI, hooks: RootHooks) {
 				catch (e) { if (!(e as SendError).uncertainDelivery || signal?.aborted) throw e; resent = true; return { queued: (await deliver()).queued === true }; }
 			} catch (e) {
 				const err = e as SendError;
-				if (signal?.aborted) throw new Error(`Sending to ${target.label} was cancelled.`);
+				if (signal?.aborted) throw new Error("Operation aborted");
 				if (resent) throw new Error(`${target.label} did not confirm the message. It may have received it.`);
 				throw new Error(err.code && Object.hasOwn(SEND_ERRORS, err.code) ? SEND_ERRORS[err.code](target.label, err.message) : `Sending to ${target.label} failed: ${err.message}`);
 			}

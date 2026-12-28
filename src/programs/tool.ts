@@ -10,7 +10,7 @@ import { Type } from "typebox";
 import { SUBMIT_RESULT_TOOL_NAME, type Limits } from "../agents/agents.ts";
 import { CANCELLED_BY_USER, nodes, OFFLINE_RESULT, trackTreeWork, treeChanged, type AgentNode } from "../agents/registry.ts";
 import { deferred, settlesBy, throwSettled, waitText } from "../agents/wait.ts";
-import { rejectFields } from "../output.ts";
+import { rejectFields } from "../../core/fields.ts";
 import { agentSession, lane, steerQueued } from "../roots/rpc-patches.ts";
 import { pendingNamespaces, programDescription, programLoadout, programRenderers, type PiCodemode } from "./codemode.ts";
 import { CLEANUP_TIMEOUT_MS, executeProgram, PROGRAM_TOOL_NAME, programScope, withAgentPrefix, type ModelUsage, type ProgramRunOptions } from "./execute.ts";
@@ -60,6 +60,8 @@ interface AgentHandle {
 declare function agent(options?: AgentOptions): AgentHandle;
 \`\`\``;
 
+/** The parameters each action does not take. */
+const REJECTED = { run: ["target", "limit", "offset"], wait: ["code", "background", "limit", "offset"], list: ["code", "background", "timeout", "target"], stop: ["code", "background", "timeout", "limit", "offset"] };
 const BACKGROUND_AFTER_MS = Number(process.env.PI_AGENTS_BACKGROUND_AFTER_MS ?? 120_000);
 interface ProgramCall { path: string; args?: string; code: string; }
 interface ProgramMessageDetails { call: ProgramCall; calls?: unknown[]; fullOutputPath?: string; isError: boolean; }
@@ -141,8 +143,8 @@ export function registerProgramTools(
 			const targets = params.target === undefined ? undefined : Array.isArray(params.target) ? params.target : [params.target];
 			switch (params.action) {
 				case "run": {
-					rejectFields(params, "run", ["target", "limit", "offset"]);
-					if (!params.code?.trim()) throw new Error("run requires code");
+					rejectFields(params, "run", REJECTED);
+					if (!params.code?.trim()) throw new Error("`code` is required for run.");
 					const code = params.code;
 					if (params.background) {
 						const r = programs.start(code, (id, sig, abort, u) => runProgram(id, self, toolCallId, code, sig, current, { timeout: params.timeout, background: true, detached: () => true, abort, onUpdate: u }));
@@ -173,9 +175,9 @@ export function registerProgramTools(
 					}, signal);
 				}
 				case "wait": {
-					rejectFields(params, "wait", ["code", "background", "limit", "offset"]);
+					rejectFields(params, "wait", REJECTED);
 					const timeout = params.timeout ?? 300;
-					if (timeout < 10 || timeout > 3600) throw new Error("wait timeout must be between 10 and 3600 seconds");
+					if (timeout < 10 || timeout > 3600) throw new Error("`timeout` must be between 10 and 3600 seconds for wait.");
 					const selected = programs.select(targets), session = agentSession(current.sessionManager);
 					onUpdate?.({ content: [], details: undefined });
 					const doWait = () => programs.wait(selected, timeout, signal, () => steerQueued(session?.agent) || self.heldReports?.() === true);
@@ -186,7 +188,7 @@ export function registerProgramTools(
 					};
 				}
 				case "list": {
-					rejectFields(params, "list", ["code", "background", "timeout", "target"]);
+					rejectFields(params, "list", REJECTED);
 					const offset = params.offset ?? 0, limit = params.limit ?? 20, records = programs.list(), page = records.slice(offset, offset + limit);
 					const details = { total: records.length, programs: page.map(({ id, state }) => ({ id, state })) };
 					if (!page.length) return { content: [{ type: "text", text: "No Programs." }], details };
@@ -195,8 +197,9 @@ export function registerProgramTools(
 					return { content: [{ type: "text", text: lines.join("\n") }], details };
 				}
 				case "stop": {
-					rejectFields(params, "stop", ["code", "background", "timeout", "limit", "offset"]);
-					if (targets?.length !== 1) throw new Error("stop requires one target");
+					rejectFields(params, "stop", REJECTED);
+					if (!targets?.length) throw new Error("`target` is required for stop.");
+					if (targets.length > 1) throw new Error("`target` must name one Program for stop.");
 					const program = programs.target(targets[0]!), stopped = await programs.stop(program);
 					return { content: [{ type: "text", text: `Program ${programs.label(program.record)} ${stopped ? "stopped" : "has already ended"}.` }], details: { id: program.record.id, stopped } };
 				}

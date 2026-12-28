@@ -21,6 +21,7 @@
 - The workbench labels a Session without a name or title by its short ID instead of the first 8 characters of its ID.
 - With `messageUser`, "You have sent the user N messages" counts every tool's successful result whose `details.toUser.text` is a string, as a client's own tool for reaching the user gives, not only `message_user`'s.
 - An owned Agent's prompt cache is kept warm while it runs, no longer for up to 30 minutes after its turn; `cacheWarming: "off"` stays off.
+- The errors of `agent` and `program`, and of a script's `agent()` and `send()`, take the wording of Pi's other tools, such as `` `name` and `message` are required for spawn. ``, `` `cwd` is only valid for spawn. `` instead of `send does not accept: cwd`, and `` `target` must name one Agent for read. ``. The input limit's error says to interrupt an Agent, a send to a root Agent whose call is aborted fails with `Operation aborted`, and the `agent` description gives its limits without backticks.
 
 ### Fixed
 

@@ -121,6 +121,8 @@ after(async () => {
 
 const durable = async () => (await h.harness(context)).durable;
 let n = 0;
+/** A refused call's answer, as the harness shows a tool's error. */
+const refused = (text: string) => `<harness>\n[error] ${text}\n</harness>`;
 /** The main conversation calls `agent` with `args`; the tool's answer. */
 async function act(args: object): Promise<string> {
 	const key = `do:${++n}`;
@@ -441,7 +443,10 @@ it("inputs queue for a slot, and are rejected beyond the input limit", { timeout
 		assert.match(listed, new RegExp(`slot${max} \\([0-9]+\\) {2}queued`));
 		for (let i = max + 1; i < limit; i++) await act({ action: "send", target: `slot${i % max}`, message: `F:${i}` });
 		const rejected = await act({ action: "send", target: "slot0", message: "F:over" });
-		assert.match(rejected, new RegExp(`Input rejected: ${limit} inputs have not ended`));
+		assert.match(
+			rejected,
+			new RegExp(`Input rejected: ${limit} inputs have not ended\\. Wait for results or interrupt an Agent\\.\\n</harness>$`),
+		);
 	} finally {
 		for (const each of holds) each.release();
 	}
@@ -512,10 +517,24 @@ it("read shows an Agent's latest entries, oldest first, or one entry in full", {
 	assert.match(await act({ action: "read", target: "lambda", entryId: id, offset: 2 }), /line two$/);
 });
 
-it("send and list refuse fields of other actions, and an unknown target", { timeout: 90_000 }, async () => {
-	assert.match(await act({ action: "send", target: "lambda", message: "x", cwd: "/" }), /send does not accept: cwd/);
+it("refuses missing fields, fields of other actions, and an unknown target", { timeout: 90_000 }, async () => {
+	assert.equal(
+		await act({ action: "send", target: "lambda", message: "x", cwd: "/" }),
+		refused("`cwd` is only valid for spawn."),
+	);
 	assert.match(await act({ action: "send", target: "nobody", message: "x" }), /No visible Agent matches "nobody"/);
-	assert.match(await act({ action: "list", deliverAs: "steer" }), /list does not accept: deliverAs/);
+	assert.equal(
+		await act({ action: "list", deliverAs: "steer", target: "x" }),
+		refused("`target` is only valid for send, wait, read, and interrupt. `deliverAs` is only valid for send."),
+	);
+	assert.equal(await act({ action: "spawn" }), refused("`name` and `message` are required for spawn."));
+	assert.equal(await act({ action: "spawn", name: "x" }), refused("`message` is required for spawn."));
+	assert.equal(await act({ action: "send", message: "x" }), refused("`target` is required for send."));
+	assert.equal(await act({ action: "read" }), refused("`target` is required for read."));
+	assert.equal(
+		await act({ action: "interrupt", target: ["a", "b"] }),
+		refused("`target` must name one Agent for interrupt."),
+	);
 });
 
 it(
@@ -598,7 +617,7 @@ it(
 		await allEnded();
 		assert.equal(Object.keys((await state()).waits ?? {}).length, 0);
 		assert.equal(await act({ action: "wait", target: "omicron" }), "Nothing to wait for.");
-		assert.match(await act({ action: "wait", deliverAs: "steer" }), /wait does not accept: deliverAs/);
+		assert.equal(await act({ action: "wait", deliverAs: "steer" }), refused("`deliverAs` is only valid for send."));
 		assert.match(await act({ action: "wait", target: "main" }), /main \([0-9]+\) is not owned by the caller\./);
 	},
 );

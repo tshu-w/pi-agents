@@ -1,7 +1,8 @@
 import { defineTool, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
-import { boundText, rejectFields } from "../output.ts";
+import { missingFields, rejectFields } from "../../core/fields.ts";
+import { boundText } from "../output.ts";
 import { renderTextResult, renderToolCall, startDuration, type DurationState } from "../render-call.ts";
 import { agentSession, steerQueued } from "../roots/rpc-patches.ts";
 import type { RootRuntime } from "../roots/runtime.ts";
@@ -10,6 +11,16 @@ import { readConversation, storedConversation } from "./read.ts";
 import { deliver, label, modelLabel, nodes, rememberRoots, resolveIn, treeEntries, type AgentNode, type Entry } from "./registry.ts";
 import { listLine, savedModel, searchEntries } from "./search.ts";
 import { waitText } from "./wait.ts";
+
+/** The parameters each action does not take. */
+const REJECTED = {
+	spawn: ["target", "deliverAs", "timeout", "query", "state", "limit", "offset", "entryId"],
+	send: ["name", "cwd", "context", "model", "thinkingLevel", "timeout", "query", "state", "limit", "offset", "disown", "entryId"],
+	wait: ["name", "message", "cwd", "context", "model", "thinkingLevel", "deliverAs", "query", "state", "limit", "offset", "disown", "entryId"],
+	list: ["name", "message", "cwd", "context", "model", "thinkingLevel", "target", "deliverAs", "timeout", "disown", "entryId"],
+	read: ["name", "message", "cwd", "context", "model", "thinkingLevel", "deliverAs", "timeout", "query", "state", "disown"],
+	interrupt: ["name", "message", "cwd", "context", "model", "thinkingLevel", "deliverAs", "timeout", "query", "state", "limit", "offset", "disown", "entryId"],
+};
 
 export function registerAgentTool(
 	pi: ExtensionAPI,
@@ -35,7 +46,7 @@ export function registerAgentTool(
 			return renderToolCall("agent", args, theme, context.lastComponent);
 		},
 		renderResult: (result, options, theme, context) => renderTextResult(result, options, theme, context),
-		description: `Create, message, and coordinate Agents. \`spawn\` creates an Agent and sends its first input; \`send\` sends an input or a write to a visible Agent; \`wait\` waits for owned Agents to finish; \`list\` finds visible Agents; \`read\` reads a visible Agent's conversation; \`interrupt\` stops an owned Agent's current turn and queued inputs while keeping it available. An Agent is owned by its spawner unless spawned with \`disown\`. When an owned Agent finishes an input, its owner receives a notification with the result; the Agent goes offline when its owner does. A disowned Agent is an independent root Agent that replies to its spawner with \`send\`. Owned Agents under the same root share \`${maxConcurrent}\` execution slots and a limit of \`${maxOutstanding}\` inputs that have not ended. Inputs that start a new turn queue when all slots are busy; new inputs are rejected at the input limit.`,
+		description: `Create, message, and coordinate Agents. \`spawn\` creates an Agent and sends its first input; \`send\` sends an input or a write to a visible Agent; \`wait\` waits for owned Agents to finish; \`list\` finds visible Agents; \`read\` reads a visible Agent's conversation; \`interrupt\` stops an owned Agent's current turn and queued inputs while keeping it available. An Agent is owned by its spawner unless spawned with \`disown\`. When an owned Agent finishes an input, its owner receives a notification with the result; the Agent goes offline when its owner does. A disowned Agent is an independent root Agent that replies to its spawner with \`send\`. Owned Agents under the same root share ${maxConcurrent} execution slots and a limit of ${maxOutstanding} inputs that have not ended. Inputs that start a new turn queue when all slots are busy; new inputs are rejected at the input limit.`,
 		promptSnippet: "Create, message, and coordinate Agents",
 		promptGuidelines: [
 			"Use `agent(action='spawn', name=..., message=...)` for concrete, bounded work with a clear expected result.",
@@ -66,8 +77,8 @@ export function registerAgentTool(
 			const targets = params.target === undefined ? undefined : Array.isArray(params.target) ? params.target : [params.target];
 			switch (params.action) {
 				case "spawn": {
-					rejectFields(params, "spawn", ["target", "deliverAs", "timeout", "query", "state", "limit", "offset", "entryId"]);
-					if (!params.name?.trim() || !params.message?.trim()) throw new Error("spawn requires name and message");
+					rejectFields(params, "spawn", REJECTED);
+					if (!params.name?.trim() || !params.message?.trim()) throw missingFields("spawn", { name: params.name?.trim(), message: params.message?.trim() });
 					if (params.disown) {
 						if (params.context === "fork") throw new Error("Only an owned Agent can fork the caller's context.");
 						if (self.ownerId !== undefined) throw new Error("Only a root Agent can disown an Agent.");
@@ -82,9 +93,9 @@ export function registerAgentTool(
 					return { content: [{ type: "text", text: `Agent ${label(record, agents.ids())} ${queued ? `queued: ${slotsBusy}` : "started"}.` }], details: { id: record.id, name: record.name, queued } };
 				}
 				case "send": {
-					rejectFields(params, "send", ["name", "cwd", "context", "model", "thinkingLevel", "timeout", "query", "state", "limit", "offset", "disown", "entryId"]);
+					rejectFields(params, "send", REJECTED);
 					const delivery = params.deliverAs ?? "followUp";
-					if (!targets?.length || !params.message?.trim()) throw new Error("send requires target and message");
+					if (!targets?.length || !params.message?.trim()) throw missingFields("send", { target: targets?.length, message: params.message?.trim() });
 					if (targets.length > 1 && delivery !== "write") throw new Error("Only a write can go to several Agents.");
 					const tree = treeEntries(self.scopeId);
 					const cands = targets.every(t => tree.some(e => e.id === t)) ? tree : await visible(self, signal);
@@ -100,7 +111,7 @@ export function registerAgentTool(
 					return { content: [{ type: "text", text: `Input accepted by ${label(e, agents.ids())}${queued ? `, queued: ${e.remote ? turnBusy : slotsBusy}` : ""}.` }], details: { id: e.id, queued } };
 				}
 				case "wait": {
-					rejectFields(params, "wait", ["name", "message", "cwd", "context", "model", "thinkingLevel", "deliverAs", "query", "state", "limit", "offset", "disown", "entryId"]);
+					rejectFields(params, "wait", REJECTED);
 					const selected = targets?.map(t => agents.ownedTarget(t));
 					onUpdate?.({ content: [], details: undefined });
 					const session = agentSession(current.sessionManager);
@@ -112,7 +123,7 @@ export function registerAgentTool(
 					};
 				}
 				case "list": {
-					rejectFields(params, "list", ["name", "message", "cwd", "context", "model", "thinkingLevel", "target", "deliverAs", "timeout", "disown", "entryId"]);
+					rejectFields(params, "list", REJECTED);
 					const offset = params.offset ?? 0, limit = params.limit ?? 20;
 					if (limit > 200) throw new Error("`limit` must not exceed 200.");
 					const all = await visible(self, signal);
@@ -134,8 +145,9 @@ export function registerAgentTool(
 					return { content: [{ type: "text", text: text.text }], details: { total: items.length, agents: list, ...text.details } };
 				}
 				case "read": {
-					rejectFields(params, "read", ["name", "message", "cwd", "context", "model", "thinkingLevel", "deliverAs", "timeout", "query", "state", "disown"]);
-					if (targets?.length !== 1) throw new Error("read requires one target");
+					rejectFields(params, "read", REJECTED);
+					if (!targets?.length) throw new Error("`target` is required for read.");
+					if (targets.length > 1) throw new Error("`target` must name one Agent for read.");
 					if (params.entryId === undefined && (params.limit ?? 0) > 200) throw new Error("`limit` must not exceed 200.");
 					const all = await visible(self, signal), entry = resolveIn(all, targets[0]!), who = label(entry, all.map(e => e.id));
 					const conv = nodes.get(entry.id)?.conversation?.() ?? storedConversation(entry.sessionFile);
@@ -143,8 +155,9 @@ export function registerAgentTool(
 					return readConversation({ id: entry.id, label: who, state: entry.state }, conv, { limit: params.limit, offset: params.offset, entryId: params.entryId });
 				}
 				case "interrupt": {
-					rejectFields(params, "interrupt", ["name", "message", "cwd", "context", "model", "thinkingLevel", "deliverAs", "timeout", "query", "state", "limit", "offset", "disown", "entryId"]);
-					if (targets?.length !== 1) throw new Error("interrupt requires one target");
+					rejectFields(params, "interrupt", REJECTED);
+					if (!targets?.length) throw new Error("`target` is required for interrupt.");
+					if (targets.length > 1) throw new Error("`target` must name one Agent for interrupt.");
 					const agent = agents.ownedTarget(targets[0]!), interrupted = await agents.abort(agent, { silent: true });
 					return { content: [{ type: "text", text: `Agent ${label(agent.record, agents.ids())} ${interrupted ? "interrupted" : "has no turn or queued inputs"}.` }], details: { id: agent.record.id, interrupted } };
 				}

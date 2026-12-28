@@ -41,6 +41,7 @@ import {
 	type Tx,
 } from "@earendil-works/pi-roam/v1/worker";
 import { defineTool, type KnownSettings, type OpenHarness } from "@earendil-works/pi-roam/v1/worker/harness";
+import { missingFields, rejectFields } from "../core/fields.ts";
 import { bound, continuation, NOTICE_LIMITS } from "./bound.ts";
 import { readConversation } from "./read.ts";
 import { rootsOf } from "./roots.ts";
@@ -119,10 +120,81 @@ const OUTPUT = union([
 	obj({ id: str(), interrupted: bool() }),
 ]);
 
-export function rejectFields(params: Record<string, unknown>, action: string, fields: string[]): void {
-	const present = fields.filter((field) => params[field] !== undefined);
-	if (present.length > 0) throw new Error(`${action} does not accept: ${present.join(", ")}`);
-}
+/** The parameters each action does not take. */
+const REJECTED = {
+	spawn: ["target", "deliverAs", "timeout", "query", "state", "limit", "offset", "entryId"],
+	send: [
+		"name",
+		"cwd",
+		"context",
+		"model",
+		"thinkingLevel",
+		"timeout",
+		"query",
+		"state",
+		"limit",
+		"offset",
+		"entryId",
+		"disown",
+	],
+	wait: [
+		"name",
+		"message",
+		"cwd",
+		"context",
+		"model",
+		"thinkingLevel",
+		"deliverAs",
+		"query",
+		"state",
+		"limit",
+		"offset",
+		"entryId",
+		"disown",
+	],
+	list: [
+		"name",
+		"message",
+		"cwd",
+		"context",
+		"model",
+		"thinkingLevel",
+		"target",
+		"deliverAs",
+		"timeout",
+		"entryId",
+		"disown",
+	],
+	read: [
+		"name",
+		"message",
+		"cwd",
+		"context",
+		"model",
+		"thinkingLevel",
+		"deliverAs",
+		"timeout",
+		"query",
+		"state",
+		"disown",
+	],
+	interrupt: [
+		"name",
+		"message",
+		"cwd",
+		"context",
+		"model",
+		"thinkingLevel",
+		"deliverAs",
+		"timeout",
+		"query",
+		"state",
+		"limit",
+		"offset",
+		"entryId",
+		"disown",
+	],
+};
 
 /** A string of `values` with a description, as pi-agents' TypeBox `StringEnum` declares it, with its `type`. */
 const stringEnum = <const V extends readonly string[]>(values: V, text: string) =>
@@ -265,17 +337,9 @@ export function agentTool(sources: Sources, Input: ReturnType<typeof inputTask>)
 				entry.root ? roots.history(entry.id as SessionId, context) : history(open, entry.conversationId, context);
 			switch (params.action) {
 				case "spawn": {
-					rejectFields(params, "spawn", [
-						"target",
-						"deliverAs",
-						"timeout",
-						"query",
-						"state",
-						"limit",
-						"offset",
-						"entryId",
-					]);
-					if (!params.name?.trim() || !params.message?.trim()) throw new Error("spawn requires name and message");
+					rejectFields(params, "spawn", REJECTED);
+					if (!params.name?.trim() || !params.message?.trim())
+						throw missingFields("spawn", { name: params.name?.trim(), message: params.message?.trim() });
 					const name = params.name.trim();
 					if (params.disown) {
 						if (params.context === "fork") throw new Error("Only an owned Agent can fork the caller's context.");
@@ -333,22 +397,10 @@ export function agentTool(sources: Sources, Input: ReturnType<typeof inputTask>)
 					);
 				}
 				case "send": {
-					rejectFields(params, "send", [
-						"name",
-						"cwd",
-						"context",
-						"model",
-						"thinkingLevel",
-						"timeout",
-						"query",
-						"state",
-						"limit",
-						"offset",
-						"entryId",
-						"disown",
-					]);
+					rejectFields(params, "send", REJECTED);
 					const delivery = params.deliverAs ?? "followUp";
-					if (!targets?.length || !params.message?.trim()) throw new Error("send requires target and message");
+					if (!targets?.length || !params.message?.trim())
+						throw missingFields("send", { target: targets?.length, message: params.message?.trim() });
 					if (targets.length > 1 && delivery !== "write")
 						throw new Error("Only a write can go to several Agents.");
 					const entries = await reachable(targets);
@@ -411,21 +463,7 @@ export function agentTool(sources: Sources, Input: ReturnType<typeof inputTask>)
 					});
 				}
 				case "wait": {
-					rejectFields(params, "wait", [
-						"name",
-						"message",
-						"cwd",
-						"context",
-						"model",
-						"thinkingLevel",
-						"deliverAs",
-						"query",
-						"state",
-						"limit",
-						"offset",
-						"entryId",
-						"disown",
-					]);
+					rejectFields(params, "wait", REJECTED);
 					const entries = await all();
 					const ids = idsOf(entries);
 					const finish = (end: Exclude<WaitEnd, "nothing">, still: string[]) => {
@@ -454,19 +492,7 @@ export function agentTool(sources: Sources, Input: ReturnType<typeof inputTask>)
 					return runWait(api, sources, state, self, { n: 0, deadline, targets: pending }, finish, context);
 				}
 				case "list": {
-					rejectFields(params, "list", [
-						"name",
-						"message",
-						"cwd",
-						"context",
-						"model",
-						"thinkingLevel",
-						"target",
-						"deliverAs",
-						"timeout",
-						"entryId",
-						"disown",
-					]);
+					rejectFields(params, "list", REJECTED);
 					const offset = params.offset ?? 0;
 					const limit = params.limit ?? LIST_LIMIT.default;
 					if (limit > LIST_LIMIT.max) throw new Error(`\`limit\` must not exceed ${LIST_LIMIT.max}.`);
@@ -492,20 +518,9 @@ export function agentTool(sources: Sources, Input: ReturnType<typeof inputTask>)
 					});
 				}
 				case "read": {
-					rejectFields(params, "read", [
-						"name",
-						"message",
-						"cwd",
-						"context",
-						"model",
-						"thinkingLevel",
-						"deliverAs",
-						"timeout",
-						"query",
-						"state",
-						"disown",
-					]);
-					if (targets?.length !== 1) throw new Error("read requires one target");
+					rejectFields(params, "read", REJECTED);
+					if (!targets?.length) throw new Error("`target` is required for read.");
+					if (targets.length > 1) throw new Error("`target` must name one Agent for read.");
 					if (params.entryId === undefined && (params.limit ?? 0) > LIST_LIMIT.max)
 						throw new Error(`\`limit\` must not exceed ${LIST_LIMIT.max}.`);
 					const entries = await reachable(targets);
@@ -527,23 +542,9 @@ export function agentTool(sources: Sources, Input: ReturnType<typeof inputTask>)
 					return text(read.text, read.details);
 				}
 				case "interrupt": {
-					rejectFields(params, "interrupt", [
-						"name",
-						"message",
-						"cwd",
-						"context",
-						"model",
-						"thinkingLevel",
-						"deliverAs",
-						"timeout",
-						"query",
-						"state",
-						"limit",
-						"offset",
-						"entryId",
-						"disown",
-					]);
-					if (targets?.length !== 1) throw new Error("interrupt requires one target");
+					rejectFields(params, "interrupt", REJECTED);
+					if (!targets?.length) throw new Error("`target` is required for interrupt.");
+					if (targets.length > 1) throw new Error("`target` must name one Agent for interrupt.");
 					const entries = await all();
 					const ids = idsOf(entries);
 					const agent = resolve(entries, targets[0]!);
@@ -782,7 +783,7 @@ function acceptInput(
 	const outstanding = Object.values(state.inputs).filter((input) => input.rootId === rootId && !input.plain).length;
 	if (!plain && outstanding >= sources.limits.maxOutstanding)
 		throw new Error(
-			`Input rejected: ${sources.limits.maxOutstanding} inputs have not ended. Wait for results or abort an Agent.`,
+			`Input rejected: ${sources.limits.maxOutstanding} inputs have not ended. Wait for results or interrupt an Agent.`,
 		);
 	const queued = !plain && !slotFree(state, { agentId: target.id, rootId }, sources.limits.maxConcurrent);
 	const input: InputTaskInput = {

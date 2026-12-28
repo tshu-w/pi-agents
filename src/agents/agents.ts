@@ -577,7 +577,7 @@ export class Agents {
 
 	private reserve(): symbol {
 		const permit = scheduler.reserveOutstanding(this.self.rootId, this.limits.maxOutstanding);
-		if (!permit) throw new Error(`Input rejected: ${this.limits.maxOutstanding} inputs have not ended. Wait for results or abort an Agent.`);
+		if (!permit) throw new Error(`Input rejected: ${this.limits.maxOutstanding} inputs have not ended. Wait for results or interrupt an Agent.`);
 		return permit;
 	}
 

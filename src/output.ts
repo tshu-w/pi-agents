@@ -6,11 +6,6 @@ import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, formatSize, truncateHead, type Tr
 export interface Truncation { truncation: TruncationResult; fullOutputPath: string; }
 export interface BoundedText { text: string; kept: string; notice?: string; details?: Truncation; }
 
-export function rejectFields(params: Record<string, unknown>, action: string, fields: string[]): void {
-	const present = fields.filter(f => params[f] !== undefined);
-	if (present.length) throw new Error(`${action} does not accept: ${present.join(", ")}`);
-}
-
 export function boundText(text: string, prefix: string): BoundedText {
 	const truncation = truncateHead(text, { maxBytes: DEFAULT_MAX_BYTES, maxLines: DEFAULT_MAX_LINES });
 	if (!truncation.truncated) return { text, kept: text };

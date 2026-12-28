@@ -488,6 +488,39 @@ test("agent() handles return answers and submitted values, and schema inputs fai
 	await root.close();
 });
 
+test("program, agent(), and send() name the parameters a call lacks or does not take", async (t) => {
+	const root = await startRoot();
+	t.after(() => root.close());
+	const fails = (args) => root.text(args).then((text) => assert.fail(text), (error) => error.message);
+	assert.equal(await fails({ action: "run" }), "`code` is required for run.");
+	assert.equal(await fails({ action: "run", code: "return 1", limit: 1 }), "`limit` is only valid for list.");
+	assert.equal(await fails({ action: "wait", code: "x" }), "`code` is only valid for run.");
+	assert.equal(await fails({ action: "list", timeout: 10, target: "x" }), "`timeout` is only valid for run and wait. `target` is only valid for wait and stop.");
+	assert.equal(await fails({ action: "wait", timeout: 5 }), "`timeout` must be between 10 and 3600 seconds for wait.");
+	assert.equal(await fails({ action: "stop" }), "`target` is required for stop.");
+	assert.equal(await fails({ action: "stop", target: ["a", "b"] }), "`target` must name one Program for stop.");
+	const result = await root.text({ action: "run", code: `
+		const errors = [];
+		const tryAll = async (calls) => { for (const call of calls) try { await call(); } catch (error) { errors.push(error.message); } };
+		await tryAll([{ name: ' ' }, { cwd: 1 }, { context: 'x' }, { model: 1 }, { thinkingLevel: 'x' }].map((options) => () => agent(options).send('x')));
+		const a = agent();
+		await tryAll([[' '], ['x', { deliverAs: 'x' }], ['x', { deliverAs: 'steer', schema: true }], ['x', { schema: 1 }], ['x', { timeout: -1 }]].map((args) => () => a.send(...args)));
+		return errors;
+	` });
+	assert.deepEqual(JSON.parse(result.slice(result.indexOf("Output:\n") + 8)), [
+		"`name` must be a non-empty string for agent().",
+		"`cwd` must be a string for agent().",
+		'`context` must be "fresh" or "fork" for agent().',
+		"`model` must be provider/modelId for agent().",
+		"`thinkingLevel` must be one of off, minimal, low, medium, high, xhigh, or max for agent().",
+		"`message` must be a non-empty string for send().",
+		'`deliverAs` must be "followUp", "steer", or "write" for send().',
+		"`schema` is only valid for followUp.",
+		"`schema` must be a JSON Schema object or boolean for send().",
+		"`timeout` must be a positive number of seconds for send().",
+	]);
+});
+
 test("a send() timeout aborts only that input, whether running or queued, and the Agent stays usable", async () => {
 	const root = await startRoot({ limits: { maxConcurrent: 1 } });
 	const result = await root.text({ action: "run", code: `
@@ -502,7 +535,7 @@ test("a send() timeout aborts only that input, whether running or queued, and th
 	const value = JSON.parse(result.slice(result.indexOf("Output:\n") + 8));
 	assert.match(value.errors[0], /^Agent b \(\S+\) timed out after 0\.2 seconds\.$/);
 	assert.match(value.errors[1], /^Agent a \(\S+\) timed out after 0\.5 seconds\.$/);
-	assert.equal(value.errors[2], 'send() accepts timeout only with deliverAs "followUp"');
+	assert.equal(value.errors[2], "`timeout` is only valid for followUp.");
 	assert.deepEqual(value.answers, ["answer:again", "answer:again"]);
 	await root.close();
 });

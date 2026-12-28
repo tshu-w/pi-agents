@@ -139,6 +139,22 @@ test("a host startup failure is reported immediately without an offline-write hi
 	assert.equal(calls, 1);
 });
 
+test("a send whose call is aborted before the recipient answers fails as Pi's aborted tool calls do", async (t) => {
+	const target = "aborted-recipient";
+	const held = gate(), reached = gate();
+	const server = await listen(statePaths().session(target), {
+		status: () => ({}),
+		accept: async (message) => { reached.open(); await held.promise; return { accepted: true, messageId: message.id }; },
+	});
+	t.after(() => { held.open(); return server.close(); });
+	const { runtime } = await startRuntime(t, pi.SessionManager.create(home, join(home, "sessions")));
+	const controller = new AbortController();
+	const sending = runtime.send({ id: target, label: "worker" }, "write", "hello", controller.signal);
+	await reached.promise;
+	controller.abort();
+	await assert.rejects(sending, { message: "Operation aborted" });
+});
+
 test("a send whose delivery is uncertain is sent again once with the same message ID", async (t) => {
 	const target = "uncertain-recipient";
 	const ids = [];

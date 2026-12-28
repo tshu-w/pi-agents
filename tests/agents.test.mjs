@@ -517,6 +517,24 @@ test("the user's input from the viewer reaches the Agent without a sender header
 	await root.close();
 });
 
+test("agent names the parameters a call lacks or its action does not take, and its limits in plain numbers", async (t) => {
+	const root = await startRoot();
+	t.after(() => root.close());
+	assert.match(root.session.getToolDefinition("agent").description, / share 3 execution slots and a limit of 8 inputs /);
+	await assert.rejects(root.call({ action: "spawn" }), /^Error: `name` and `message` are required for spawn\.$/);
+	await assert.rejects(root.call({ action: "spawn", name: "a", message: " " }), /^Error: `message` is required for spawn\.$/);
+	await assert.rejects(root.call({ action: "send", message: "x" }), /^Error: `target` is required for send\.$/);
+	await assert.rejects(root.call({ action: "send", target: [] }), /^Error: `target` and `message` are required for send\.$/);
+	await assert.rejects(root.call({ action: "read" }), /^Error: `target` is required for read\.$/);
+	await assert.rejects(root.call({ action: "read", target: ["a", "b"] }), /^Error: `target` must name one Agent for read\.$/);
+	await assert.rejects(root.call({ action: "interrupt" }), /^Error: `target` is required for interrupt\.$/);
+	await assert.rejects(root.call({ action: "interrupt", target: [] }), /^Error: `target` is required for interrupt\.$/);
+	await assert.rejects(root.call({ action: "interrupt", target: ["a", "b"] }), /^Error: `target` must name one Agent for interrupt\.$/);
+	await assert.rejects(root.call({ action: "send", target: "a", message: "x", cwd: "/" }), /^Error: `cwd` is only valid for spawn\.$/);
+	await assert.rejects(root.call({ action: "spawn", name: "a", message: "x", limit: 1 }), /^Error: `limit` is only valid for list and read\.$/);
+	await assert.rejects(root.call({ action: "list", target: "a", timeout: 10 }), /^Error: `target` is only valid for send, wait, read, and interrupt\. `timeout` is only valid for wait\.$/);
+});
+
 test("inputs queue for a slot and are rejected beyond the input limit", async () => {
 	const root = await startRoot({ maxConcurrent: 1, maxOutstanding: 2 });
 	root.state.hold = gate();
@@ -525,7 +543,7 @@ test("inputs queue for a slot and are rejected beyond the input limit", async ()
 	const listed = await root.call({ action: "list" });
 	assert.match(listed, /^a \(\S+\)\s+running/m);
 	assert.match(listed, /^b \(\S+\)\s+queued/m);
-	await assert.rejects(root.call({ action: "send", target: "a", message: "three" }), /Input rejected: 2 inputs have not ended/);
+	await assert.rejects(root.call({ action: "send", target: "a", message: "three" }), /^Error: Input rejected: 2 inputs have not ended\. Wait for results or interrupt an Agent\.$/);
 	root.state.hold.open();
 	await root.call({ action: "wait", target: ["a", "b"], timeout: 10 });
 	assert.deepEqual((await resultsOf(root, 2)).sort(), [["a", "completed", "answer:one|seen:one"], ["b", "completed", "answer:two|seen:two"]]);
