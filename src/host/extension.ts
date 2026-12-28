@@ -92,7 +92,9 @@ export function hostExtension(pi: ExtensionAPI, { treeIdle, rpcClients, handOver
 				const file = ctx.sessionManager.getSessionFile();
 				// A Session not yet saved would reopen as another.
 				const saved = Boolean(file && existsSync(file)), next = saved ? handOver.next() : undefined;
-				const changes: Change[] = saved ? codeChanges() : [], stale = next !== undefined || changes.length > 0;
+				// Its Node removed, as by an upgrade, Pi may fail to load code it has not loaded yet.
+				const changes: Change[] = saved ? codeChanges() : [], nodeGone = saved && !existsSync(process.execPath);
+				const stale = next !== undefined || changes.length > 0 || nodeGone;
 				if (!stale) staleSince = undefined; else staleSince ??= Date.now();
 				if (attached && next && !piNoticed) { piNoticed = true; ctx.ui.notify(piNotice(next.version, ctx.sessionManager.getSessionId()), "warning"); }
 				if (attached && changes.length && !codeNoticed) { codeNoticed = true; ctx.ui.notify(codeNotice(changes, ctx.sessionManager.getSessionId()), "warning"); }
@@ -104,7 +106,7 @@ export function hostExtension(pi: ExtensionAPI, { treeIdle, rpcClients, handOver
 					// What arrived before now is under way and calls this off; what arrives after waits for the updated code.
 					handOver.begin(REPLY);
 					if (blocked(ctx, true)) { handOver.end(); idleSince = undefined; return; }
-					const reason = [...(next ? [`pi ${VERSION}→${next.version ?? "?"}`] : []), ...changes.map(c => `plugin ${c.name} ${c.from}→${c.to}`)].join(", ");
+					const reason = [...(next ? [`pi ${VERSION}→${next.version ?? "?"}`] : []), ...changes.map(c => `plugin ${c.name} ${c.from}→${c.to}`), ...(nodeGone ? [`node ${process.execPath} gone`] : [])].join(", ");
 					switching = { staleSince: staleSince!, reason };
 					// Kept also if the process is killed below; the exit completes it.
 					record(ctx.sessionManager.getSessionId(), Date.now() - switching.staleSince, 0);

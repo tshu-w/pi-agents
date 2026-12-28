@@ -252,6 +252,23 @@ test("a switch logs why, how long the Session took to exit and to reopen, the co
 	assert.equal(log().split("\n").length, 3);
 });
 
+test("a Session whose Node is gone, as after an upgrade, is out of date, and the switch logs it", async (t) => {
+	const tick = clock(t);
+	const log = () => existsSync(paths.hostLog) ? readFileSync(paths.hostLog, "utf8") : "";
+	const { state, stop } = await hosted(t, { id: "node-gone" });
+	tick(IDLE + 1000);
+	assert.equal(state.shutdowns, 0);
+	const execPath = process.execPath, gone = join(home, "gone/node");
+	process.execPath = gone;
+	t.after(() => { process.execPath = execPath; });
+	tick(IDLE + 1000);
+	assert.deepEqual([state.begun, state.shutdowns], [[REPLY], 1]);
+	stop();
+	process.execPath = execPath;
+	(await hosted(t, { id: "node-gone" })).stop();
+	assert.match(log(), new RegExp(`reason="node ${gone} gone" `));
+});
+
 test("an attached terminal gets one notice for extensions with new commits, naming them, and the Session switches once detached", async (t) => {
 	const { execFileSync } = await import("node:child_process");
 	const { trackCode } = await import("../src/host/code.mjs");
