@@ -96,7 +96,7 @@ test("an input starts the offline root in a host on its active branch, which ans
 	assert.match(await sender.call({ action: "list", query: "reviewer" }), /reviewer \(offline-\)  idle  agents-test\/fake  \//);
 	assert.equal(await sender.call({ action: "send", target: "reviewer", message: "hello" }), "Input accepted by reviewer (offline-).");
 	const answered = await until(() => readJsonl(target.file).find((entry) => entry.type === "message" && entry.message.role === "assistant"), "answer");
-	assert.match(textOf(answered.message.content), /^answer:<agent-message name="sender" [^>]*note="The sender does not see your answer; use send to reply">\nhello\n/);
+	assert.match(textOf(answered.message.content), /^answer:<agent-message name="sender" [^>]*note="The sender does not see your answer; use `send` to reply">\nhello\n/);
 	const [host] = (await listHosts(paths)).filter((entry) => entry.session?.id === target.id);
 	assert.equal(host.attached, false);
 	// The host gives up the Session once Pi exits.
@@ -153,7 +153,7 @@ test("a disowned Agent is a root in a host of its own, which replies to its spaw
 	assert.match(listed.session.id, /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
 	assert.ok(!readJsonl(file).some((entry) => entry.customType === "pi-agents-tree"));
 	const answered = await until(() => readJsonl(file).find((entry) => entry.type === "message" && entry.message.role === "assistant"), "answer");
-	assert.match(textOf(answered.message.content), /^answer:<agent-message name="sender" [^>]*note="The sender does not see your answer; use send to reply">\nhello\n/);
+	assert.match(textOf(answered.message.content), /^answer:<agent-message name="sender" [^>]*note="The sender does not see your answer; use `send` to reply">\nhello\n/);
 	process.kill(listed.pid, "SIGTERM");
 	await until(async () => !(await listHosts(paths)).some((entry) => entry.pid === listed.pid), "host exit");
 });

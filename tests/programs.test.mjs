@@ -492,13 +492,14 @@ test("program, agent(), and send() name the parameters a call lacks or does not 
 	const root = await startRoot();
 	t.after(() => root.close());
 	const fails = (args) => root.text(args).then((text) => assert.fail(text), (error) => error.message);
-	assert.equal(await fails({ action: "run" }), "`code` is required for run.");
-	assert.equal(await fails({ action: "run", code: "return 1", limit: 1 }), "`limit` is only valid for list.");
-	assert.equal(await fails({ action: "wait", code: "x" }), "`code` is only valid for run.");
-	assert.equal(await fails({ action: "list", timeout: 10, target: "x" }), "`timeout` is only valid for run and wait. `target` is only valid for wait and stop.");
-	assert.equal(await fails({ action: "wait", timeout: 5 }), "`timeout` must be between 10 and 3600 seconds for wait.");
-	assert.equal(await fails({ action: "stop" }), "`target` is required for stop.");
-	assert.equal(await fails({ action: "stop", target: ["a", "b"] }), "`target` must name one Program for stop.");
+	assert.equal(await fails({ action: "run" }), "`code` is required for `run`.");
+	assert.equal(await fails({ action: "run", code: "return 1", limit: 1 }), "`limit` is only valid for `list`.");
+	assert.equal(await fails({ action: "wait", code: "x" }), "`code` is only valid for `run`.");
+	assert.equal(await fails({ action: "list", timeout: 10, target: "x" }), "`timeout` is only valid for `run` and `wait`. `target` is only valid for `wait` and `stop`.");
+	assert.equal(await fails({ action: "wait", timeout: 5 }), "`timeout` must be between 10 and 3600 seconds for `wait`.");
+	assert.equal(await fails({ action: "stop" }), "`target` is required for `stop`.");
+	assert.equal(await fails({ action: "stop", target: ["a", "b"] }), "`target` must name one Program for `stop`.");
+	assert.equal(await fails({ action: "stop", target: "nothing" }), "No Program matches \"nothing\". Use `list` to find Programs.");
 	const result = await root.text({ action: "run", code: `
 		const errors = [];
 		const tryAll = async (calls) => { for (const call of calls) try { await call(); } catch (error) { errors.push(error.message); } };
@@ -508,16 +509,16 @@ test("program, agent(), and send() name the parameters a call lacks or does not 
 		return errors;
 	` });
 	assert.deepEqual(JSON.parse(result.slice(result.indexOf("Output:\n") + 8)), [
-		"`name` must be a non-empty string for agent().",
-		"`cwd` must be a string for agent().",
-		'`context` must be "fresh" or "fork" for agent().',
-		"`model` must be provider/modelId for agent().",
-		"`thinkingLevel` must be one of off, minimal, low, medium, high, xhigh, or max for agent().",
-		"`message` must be a non-empty string for send().",
-		'`deliverAs` must be "followUp", "steer", or "write" for send().',
-		"`schema` is only valid when `deliverAs` is \"followUp\".",
-		"`schema` must be a JSON Schema object or boolean for send().",
-		"`timeout` must be a positive number of seconds for send().",
+		"`name` must be a non-empty string for `agent()`.",
+		"`cwd` must be a string for `agent()`.",
+		"`context` must be `fresh` or `fork` for `agent()`.",
+		"`model` must be provider/modelId for `agent()`.",
+		"`thinkingLevel` must be one of `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max` for `agent()`.",
+		"`message` must be a non-empty string for `send()`.",
+		"`deliverAs` must be `followUp`, `steer`, or `write` for `send()`.",
+		"`schema` is only valid when `deliverAs` is `followUp`.",
+		"`schema` must be a JSON Schema object or boolean for `send()`.",
+		"`timeout` must be a positive number of seconds for `send()`.",
 	]);
 });
 
@@ -535,7 +536,7 @@ test("a send() timeout aborts only that input, whether running or queued, and th
 	const value = JSON.parse(result.slice(result.indexOf("Output:\n") + 8));
 	assert.match(value.errors[0], /^Agent b \(\S+\) timed out after 0\.2 seconds\.$/);
 	assert.match(value.errors[1], /^Agent a \(\S+\) timed out after 0\.5 seconds\.$/);
-	assert.equal(value.errors[2], "`timeout` is only valid when `deliverAs` is \"followUp\".");
+	assert.equal(value.errors[2], "`timeout` is only valid when `deliverAs` is `followUp`.");
 	assert.deepEqual(value.answers, ["answer:again", "answer:again"]);
 	await root.close();
 });
@@ -1162,7 +1163,7 @@ test("registerProgramTools forwards getPendingNamespaces through executeProgram 
 test("the agent and program tools give their usage guidelines once in the system prompt", async () => {
 	const guidelines = [
 		"Use `agent(action='spawn', name=..., message=...)` for concrete, bounded work with a clear expected result.",
-		"Keep each `agent` spawn message self-contained; use `context='fork'` only when the Agent needs the caller's conversation.",
+		"Keep each `agent` `spawn` message self-contained; use `context='fork'` only when the Agent needs the caller's conversation.",
 		"For independent work, use `agent` to start the Agents in parallel, each with a non-overlapping responsibility.",
 		"Use `agent(action='wait', ...)` only when your next step or answer depends on Agent results. Use one longer wait instead of repeated short polling.",
 		"Use `program(action='run', code=...)` to call tools or Agents several times without a model turn between the calls, for example to read many files, filter large tool output, fan out Agents, or loop until a condition holds.",

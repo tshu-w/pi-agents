@@ -520,20 +520,23 @@ it("read shows an Agent's latest entries, oldest first, or one entry in full", {
 it("refuses missing fields, fields of other actions, and an unknown target", { timeout: 90_000 }, async () => {
 	assert.equal(
 		await act({ action: "send", target: "lambda", message: "x", cwd: "/" }),
-		refused("`cwd` is only valid for spawn."),
+		refused("`cwd` is only valid for `spawn`."),
 	);
-	assert.match(await act({ action: "send", target: "nobody", message: "x" }), /No visible Agent matches "nobody"/);
+	assert.equal(
+		await act({ action: "send", target: "nobody", message: "x" }),
+		refused('No visible Agent matches "nobody". Use `list` to find Agents.'),
+	);
 	assert.equal(
 		await act({ action: "list", deliverAs: "steer", target: "x" }),
-		refused("`target` is only valid for send, wait, read, and interrupt. `deliverAs` is only valid for send."),
+		refused("`target` is only valid for `send`, `wait`, `read`, and `interrupt`. `deliverAs` is only valid for `send`."),
 	);
-	assert.equal(await act({ action: "spawn" }), refused("`name` and `message` are required for spawn."));
-	assert.equal(await act({ action: "spawn", name: "x" }), refused("`message` is required for spawn."));
-	assert.equal(await act({ action: "send", message: "x" }), refused("`target` is required for send."));
-	assert.equal(await act({ action: "read" }), refused("`target` is required for read."));
+	assert.equal(await act({ action: "spawn" }), refused("`name` and `message` are required for `spawn`."));
+	assert.equal(await act({ action: "spawn", name: "x" }), refused("`message` is required for `spawn`."));
+	assert.equal(await act({ action: "send", message: "x" }), refused("`target` is required for `send`."));
+	assert.equal(await act({ action: "read" }), refused("`target` is required for `read`."));
 	assert.equal(
 		await act({ action: "interrupt", target: ["a", "b"] }),
-		refused("`target` must name one Agent for interrupt."),
+		refused("`target` must name one Agent for `interrupt`."),
 	);
 });
 
@@ -617,7 +620,7 @@ it(
 		await allEnded();
 		assert.equal(Object.keys((await state()).waits ?? {}).length, 0);
 		assert.equal(await act({ action: "wait", target: "omicron" }), "Nothing to wait for.");
-		assert.equal(await act({ action: "wait", deliverAs: "steer" }), refused("`deliverAs` is only valid for send."));
+		assert.equal(await act({ action: "wait", deliverAs: "steer" }), refused("`deliverAs` is only valid for `send`."));
 		assert.match(await act({ action: "wait", target: "main" }), /main \([0-9]+\) is not owned by the caller\./);
 	},
 );

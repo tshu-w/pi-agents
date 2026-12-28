@@ -97,7 +97,7 @@ interface SendOptions {
 interface AgentHandle {
   readonly id: string;
   readonly name: string;
-  /** Resolves with the answer, or with the submitted value when `schema` is set; a write resolves with undefined once accepted. Throws if the input fails, is cancelled, or times out. */
+  /** Resolves with the answer, or with the submitted value when `schema` is set; a write resolves with `undefined` once accepted. Throws if the input fails, is cancelled, or times out. */
   send(message: string, options?: SendOptions): Promise<unknown>;
   /** Interrupts the Agent's current turn and queued inputs; the Agent stays usable. */
   interrupt(): Promise<void>;
@@ -208,7 +208,7 @@ Cleanup error: some of the Program's work did not stop within the timeout and ma
 Invalid calls fail with an error. Errors that need a follow-up say what to do:
 
 ```text
-No Program matches "<target>". Use list to find Programs.
+No Program matches "<target>". Use `list` to find Programs.
 ```
 
 ```text

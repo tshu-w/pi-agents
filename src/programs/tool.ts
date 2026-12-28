@@ -50,7 +50,7 @@ interface SendOptions {
 interface AgentHandle {
   readonly id: string;
   readonly name: string;
-  /** Resolves with the answer, or with the submitted value when \`schema\` is set; a write resolves with undefined once accepted. Throws if the input fails, is cancelled, or times out. */
+  /** Resolves with the answer, or with the submitted value when \`schema\` is set; a write resolves with \`undefined\` once accepted. Throws if the input fails, is cancelled, or times out. */
   send(message: string, options?: SendOptions): Promise<unknown>;
   /** Interrupts the Agent's current turn and queued inputs; the Agent stays usable. */
   interrupt(): Promise<void>;
@@ -144,7 +144,7 @@ export function registerProgramTools(
 			switch (params.action) {
 				case "run": {
 					rejectFields(params, "run", REJECTED);
-					if (!params.code?.trim()) throw new Error("`code` is required for run.");
+					if (!params.code?.trim()) throw new Error("`code` is required for `run`.");
 					const code = params.code;
 					if (params.background) {
 						const r = programs.start(code, (id, sig, abort, u) => runProgram(id, self, toolCallId, code, sig, current, { timeout: params.timeout, background: true, detached: () => true, abort, onUpdate: u }));
@@ -177,7 +177,7 @@ export function registerProgramTools(
 				case "wait": {
 					rejectFields(params, "wait", REJECTED);
 					const timeout = params.timeout ?? 300;
-					if (timeout < 10 || timeout > 3600) throw new Error("`timeout` must be between 10 and 3600 seconds for wait.");
+					if (timeout < 10 || timeout > 3600) throw new Error("`timeout` must be between 10 and 3600 seconds for `wait`.");
 					const selected = programs.select(targets), session = agentSession(current.sessionManager);
 					onUpdate?.({ content: [], details: undefined });
 					const doWait = () => programs.wait(selected, timeout, signal, () => steerQueued(session?.agent) || self.heldReports?.() === true);
@@ -198,8 +198,8 @@ export function registerProgramTools(
 				}
 				case "stop": {
 					rejectFields(params, "stop", REJECTED);
-					if (!targets?.length) throw new Error("`target` is required for stop.");
-					if (targets.length > 1) throw new Error("`target` must name one Program for stop.");
+					if (!targets?.length) throw new Error("`target` is required for `stop`.");
+					if (targets.length > 1) throw new Error("`target` must name one Program for `stop`.");
 					const program = programs.target(targets[0]!), stopped = await programs.stop(program);
 					return { content: [{ type: "text", text: `Program ${programs.label(program.record)} ${stopped ? "stopped" : "has already ended"}.` }], details: { id: program.record.id, stopped } };
 				}

@@ -187,12 +187,12 @@ it(
 		const got = await poll(async () => (await inputsOf(rover)).find((text) => text.includes("T:rover")));
 		// The sender is named by its session id alone (docs/disown.md): never the session's name.
 		assert.match(got, new RegExp(`<sender kind="agent" session="${h.session}" name="${h.session}"`));
-		assert.match(got, /\(The sender does not see your answer; use send to reply\.\)$/);
+		assert.match(got, /\(The sender does not see your answer; use `send` to reply\.\)$/);
 		assert.match(await act({ action: "send", target: "Rover", message: "T:again" }), /^Input accepted by Rover/);
 		await poll(async () => (await inputsOf(rover)).some((text) => text.includes("T:again")));
 		assert.equal(
 			await act({ action: "send", target: "Rover", message: "x", deliverAs: "write" }),
-			"<harness>\n[error] A write cannot reach a root Agent without waking it. Use followUp or steer.\n</harness>",
+			"<harness>\n[error] A write cannot reach a root Agent without waking it. Use `followUp` or `steer`.\n</harness>",
 		);
 		assert.match(await act({ action: "read", target: "Rover" }), /T:again/);
 		assert.match(

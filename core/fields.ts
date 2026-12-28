@@ -8,7 +8,7 @@ const listed = (items: string[]): string =>
 export function missingFields(action: string, given: Record<string, unknown>): Error {
 	const missing = Object.keys(given).filter((field) => !given[field]);
 	const names = listed(missing.map((field) => `\`${field}\``));
-	return new Error(`${names} ${missing.length > 1 ? "are" : "is"} required for ${action}.`);
+	return new Error(`${names} ${missing.length > 1 ? "are" : "is"} required for \`${action}\`.`);
 }
 
 /** Refuses the fields of `params` that `action` does not take; `rejected` lists, per action, the fields it does not take. */
@@ -19,6 +19,11 @@ export function rejectFields(
 ): void {
 	const present = rejected[action]!.filter((field) => params[field] !== undefined);
 	if (present.length === 0) return;
-	const validFor = (field: string) => listed(Object.keys(rejected).filter((other) => !rejected[other]!.includes(field)));
+	const validFor = (field: string) =>
+		listed(
+			Object.keys(rejected)
+				.filter((other) => !rejected[other]!.includes(field))
+				.map((other) => `\`${other}\``),
+		);
 	throw new Error(present.map((field) => `\`${field}\` is only valid for ${validFor(field)}.`).join(" "));
 }

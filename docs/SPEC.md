@@ -105,7 +105,7 @@ Create, message, and coordinate Agents
 #### `promptGuidelines`
 
 - Use `agent(action='spawn', name=..., message=...)` for concrete, bounded work with a clear expected result.
-- Keep each `agent` spawn message self-contained; use `context='fork'` only when the Agent needs the caller's conversation.
+- Keep each `agent` `spawn` message self-contained; use `context='fork'` only when the Agent needs the caller's conversation.
 - For independent work, use `agent` to start the Agents in parallel, each with a non-overlapping responsibility.
 - Use `agent(action='wait', ...)` only when your next step or answer depends on Agent results. Use one longer wait instead of repeated short polling.
 
@@ -115,15 +115,15 @@ Create, message, and coordinate Agents
 - `name`: Name of the new Agent for `spawn`; unique among the caller's Agents.
 - `message`: Non-empty text for `spawn` or `send`.
 - `cwd`: Working directory for `spawn` (default: the caller's current working directory).
-- `context`: Context for `spawn` (default: fresh). fresh starts without the caller's conversation; fork snapshots it.
+- `context`: Context for `spawn` (default: fresh). `fresh` starts without the caller's conversation; `fork` snapshots it.
 - `model`: Model for `spawn` as provider/modelId (default: the caller's model).
-- `thinkingLevel`: Thinking level for `spawn`: off, minimal, low, medium, high, xhigh, or max (default: the caller's level).
+- `thinkingLevel`: Thinking level for `spawn`: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max` (default: the caller's level).
 - `disown`: For `spawn`, start a root Agent the caller does not own (default: false).
 - `target`: Agent ID, name, or unique ID prefix for `send`, `wait`, `read`, or `interrupt`. `wait` and `send` with `deliverAs='write'` also accept an array. When omitted for `wait`, selects all owned Agents with pending inputs.
-- `deliverAs`: Delivery for `send` (default: followUp). followUp, for a new task: after the recipient's current turn ends, as a turn of its own. steer, to correct or add to its current work: after its current tool calls, before the next model call. write, for notes it need not act on: like steer, but does not wake an idle recipient and has no result.
+- `deliverAs`: Delivery for `send` (default: followUp). `followUp`, for a new task: after the recipient's current turn ends, as a turn of its own. `steer`, to correct or add to its current work: after its current tool calls, before the next model call. `write`, for notes it need not act on: like `steer`, but does not wake an idle recipient and has no result.
 - `timeout`: Maximum seconds for `wait` (default: 300, min: 10, max: 3600). Timeout does not interrupt Agents.
 - `query`: Search query for `list`, matching ID, name, cwd, summaries, and user messages. Case-insensitive; spaces mean AND; `|` means OR.
-- `state`: State for `list`: running (processing an input), waiting (turn ended; resumes when its background work returns), queued (input awaiting a slot), or idle (nothing pending).
+- `state`: State for `list`: `running` (processing an input), `waiting` (turn ended; resumes when its background work returns), `queued` (input awaiting a slot), or `idle` (nothing pending).
 - `limit`: Maximum Agents returned by `list` or entries by `read` (default: 20, max: 200), or lines to read for `read` with `entryId` (default: all lines).
 - `offset`: Number of Agents to skip for `list` or of the latest entries for `read` (default: 0), or the line to start from for `read` with `entryId` (1-indexed, default: 1).
 - `entryId`: Entry ID for `read`, to read that entry in full.
@@ -260,7 +260,7 @@ For unnamed root Agents, show the ID without a name or parentheses.
 Invalid calls fail with an error. Errors that need a follow-up say what to do:
 
 ```text
-No visible Agent matches "<target>". Use list to find Agents.
+No visible Agent matches "<target>". Use `list` to find Agents.
 ```
 
 ```text
@@ -318,7 +318,7 @@ A recipient sees each message in an `agent-message` element naming the sender. A
 ```
 
 ```text
-<agent-message name="<name>" id="<id>" note="The sender does not see your answer; use send to reply">
+<agent-message name="<name>" id="<id>" note="The sender does not see your answer; use `send` to reply">
 <body>
 </agent-message>
 ```

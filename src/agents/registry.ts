@@ -14,9 +14,10 @@ export const MESSAGE_TAG = "agent-message";
 export const OFFLINE_RESULT = "Interrupted because you went offline.";
 export const CANCELLED_BY_USER = "Cancelled by the user.";
 export const CANCELLED_BY_OWNER = "Cancelled by its owner.";
-const REPLY_NOTE = ' note="The sender does not see your answer; use send to reply"';
+const REPLY_NOTE = ' note="The sender does not see your answer; use `send` to reply"';
 const OWNER_NOTE = ' note="The sender receives your final answer; do not also send it"';
-const OLD_REPLY_NOTE = ' note="Reply with send"';
+// Notes inputs carried before, which Sessions keep.
+const OLD_REPLY_NOTES = [' note="Reply with send"', ' note="The sender does not see your answer; use send to reply"'];
 
 export type AgentState = "running" | "waiting" | "queued" | "idle";
 export type Delivery = "followUp" | "steer" | "write";
@@ -169,7 +170,7 @@ export function resolveIn(entries: Entry[], target: string): Entry {
 	if (byId) return byId;
 	let matches = entries.filter(e => e.name === target);
 	if (!matches.length) matches = entries.filter(e => e.id.startsWith(target));
-	if (!matches.length) throw new Error(`No visible Agent matches "${target}". Use list to find Agents.`);
+	if (!matches.length) throw new Error(`No visible Agent matches "${target}". Use \`list\` to find Agents.`);
 	if (matches.length > 1) {
 		const ids = entries.map(e => e.id);
 		throw new Error(`"${target}" matches several Agents:\n${matches.map(e => entryLine(e, ids)).join("\n")}\n\nRetry with a longer ID prefix.`);
@@ -188,7 +189,7 @@ export const messageText = (from: { id: string; name?: string }, fromOwner: bool
 
 export function messageBody(text: string, s: Sender): string | undefined {
 	const open = messageOpen(s), close = `\n</${MESSAGE_TAG}>`;
-	const header = [`${open}>\n`, `${open}${OWNER_NOTE}>\n`, `${open}${REPLY_NOTE}>\n`, `${open}${OLD_REPLY_NOTE}>\n`].find(h => text.startsWith(h));
+	const header = [`${open}>\n`, `${open}${OWNER_NOTE}>\n`, `${open}${REPLY_NOTE}>\n`, ...OLD_REPLY_NOTES.map(note => `${open}${note}>\n`)].find(h => text.startsWith(h));
 	return header && text.length >= header.length + close.length && text.endsWith(close) ? text.slice(header.length, -close.length) : undefined;
 }
 

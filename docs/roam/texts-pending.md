@@ -10,13 +10,13 @@ None.
 
 ## Decided
 
-- Write to a root Agent: "A write cannot reach a root Agent without waking it. Use followUp or steer." (Roam places
+- Write to a root Agent: "A write cannot reach a root Agent without waking it. Use `followUp` or `steer`." (Roam places
   every input from another session as one that starts a turn).
 - Ambiguous Agent name: "Several Agents are named \"x\". Name the Agent by its id: a or b." (an id prefix keeps
   pi-agents' "matches several Agents").
 - First message of a disowned Agent failed: "Agent x (id) was started as session <session>, but its first message was
-  refused: <why> Send it with send to <session>." / "… but whether its first message arrived is unknown: <why> It may
-  still arrive; its absence from read does not show it was lost."
+  refused: <why> Send it with `send` to <session>." / "… but whether its first message arrived is unknown: <why> It may
+  still arrive; its absence from `read` does not show it was lost."
 
 - `cwd` without a working directory: "The caller has no working directory to resolve `cwd` from." (kept).
 - Ambiguous provider name: "Several providers named \"x\" have <model>. Name the provider by its id: <id>/<model> or
@@ -41,7 +41,7 @@ None.
 
 ## Roam-fixed (no review)
 
-- Sender block: inputs carry `<sender kind="conversation" …/>`, the body, then the note in parentheses — "(The sender receives your final answer; do not also send it.)" / "(The sender does not see your answer; use send to reply.)"; writes carry no note; results come as `<sender kind="subagent" … outcome="answered|failed|stopped"/>` then the answer.
+- Sender block: inputs carry `<sender kind="conversation" …/>`, the body, then the note in parentheses — "(The sender receives your final answer; do not also send it.)" / "(The sender does not see your answer; use `send` to reply.)"; writes carry no note; results come as `<sender kind="subagent" … outcome="answered|failed|stopped"/>` then the answer.
 - Session-wide unique names: `name` says "unique among the session's Agents."; name taken: "Name \"x\" is already used by another Agent of this session."
 - No environment parameter (Roam's location/model come from the session).
 - Failure detail source: Roam's run outcome; without a reason pd's "The turn ended without an answer.", also for a removed conversation; a stop: "Cancelled by the user."

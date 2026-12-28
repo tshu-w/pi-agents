@@ -519,8 +519,8 @@ export function agentTool(sources: Sources, Input: ReturnType<typeof inputTask>)
 				}
 				case "read": {
 					rejectFields(params, "read", REJECTED);
-					if (!targets?.length) throw new Error("`target` is required for read.");
-					if (targets.length > 1) throw new Error("`target` must name one Agent for read.");
+					if (!targets?.length) throw new Error("`target` is required for `read`.");
+					if (targets.length > 1) throw new Error("`target` must name one Agent for `read`.");
 					if (params.entryId === undefined && (params.limit ?? 0) > LIST_LIMIT.max)
 						throw new Error(`\`limit\` must not exceed ${LIST_LIMIT.max}.`);
 					const entries = await reachable(targets);
@@ -543,8 +543,8 @@ export function agentTool(sources: Sources, Input: ReturnType<typeof inputTask>)
 				}
 				case "interrupt": {
 					rejectFields(params, "interrupt", REJECTED);
-					if (!targets?.length) throw new Error("`target` is required for interrupt.");
-					if (targets.length > 1) throw new Error("`target` must name one Agent for interrupt.");
+					if (!targets?.length) throw new Error("`target` is required for `interrupt`.");
+					if (targets.length > 1) throw new Error("`target` must name one Agent for `interrupt`.");
 					const entries = await all();
 					const ids = idsOf(entries);
 					const agent = resolve(entries, targets[0]!);

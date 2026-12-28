@@ -91,11 +91,11 @@ export function programScope(
 				names.set(aid, name);
 				const p = (async () => {
 					const { cwd, context, model, thinkingLevel } = opts;
-					if (typeof name !== "string" || !name.trim()) throw new Error("`name` must be a non-empty string for agent().");
-					if (cwd !== undefined && typeof cwd !== "string") throw new Error("`cwd` must be a string for agent().");
-					if (context !== undefined && context !== "fresh" && context !== "fork") throw new Error('`context` must be "fresh" or "fork" for agent().');
-					if (model !== undefined && typeof model !== "string") throw new Error("`model` must be provider/modelId for agent().");
-					if (thinkingLevel !== undefined && !(THINKING_LEVELS as readonly unknown[]).includes(thinkingLevel)) throw new Error(`\`thinkingLevel\` must be one of ${THINKING_LEVELS.slice(0, -1).join(", ")}, or ${THINKING_LEVELS.at(-1)} for agent().`);
+					if (typeof name !== "string" || !name.trim()) throw new Error("`name` must be a non-empty string for `agent()`.");
+					if (cwd !== undefined && typeof cwd !== "string") throw new Error("`cwd` must be a string for `agent()`.");
+					if (context !== undefined && context !== "fresh" && context !== "fork") throw new Error("`context` must be `fresh` or `fork` for `agent()`.");
+					if (model !== undefined && typeof model !== "string") throw new Error("`model` must be provider/modelId for `agent()`.");
+					if (thinkingLevel !== undefined && !(THINKING_LEVELS as readonly unknown[]).includes(thinkingLevel)) throw new Error(`\`thinkingLevel\` must be one of ${THINKING_LEVELS.slice(0, -1).map(l => `\`${l}\``).join(", ")}, or \`${THINKING_LEVELS.at(-1)}\` for \`agent()\`.`);
 					agents.create({ name, cwd, context, model, thinkingLevel: thinkingLevel as (typeof THINKING_LEVELS)[number] | undefined }, aid);
 				})();
 				created.set(aid, p); return p;
@@ -110,15 +110,15 @@ export function programScope(
 				try {
 					await ready(aid);
 					const delivery = opts.deliverAs ?? "followUp", { schema, timeout } = opts;
-					if (typeof message !== "string" || !message.trim()) throw new Error("`message` must be a non-empty string for send().");
-					if (!["followUp", "steer", "write"].includes(delivery)) throw new Error('`deliverAs` must be "followUp", "steer", or "write" for send().');
+					if (typeof message !== "string" || !message.trim()) throw new Error("`message` must be a non-empty string for `send()`.");
+					if (!["followUp", "steer", "write"].includes(delivery)) throw new Error("`deliverAs` must be `followUp`, `steer`, or `write` for `send()`.");
 					if (schema !== undefined) {
-						if (delivery !== "followUp") throw new Error("`schema` is only valid when `deliverAs` is \"followUp\".");
-						if (typeof schema !== "boolean" && (typeof schema !== "object" || schema === null || Array.isArray(schema))) throw new Error("`schema` must be a JSON Schema object or boolean for send().");
+						if (delivery !== "followUp") throw new Error("`schema` is only valid when `deliverAs` is `followUp`.");
+						if (typeof schema !== "boolean" && (typeof schema !== "object" || schema === null || Array.isArray(schema))) throw new Error("`schema` must be a JSON Schema object or boolean for `send()`.");
 					}
 					if (timeout !== undefined) {
-						if (delivery !== "followUp") throw new Error("`timeout` is only valid when `deliverAs` is \"followUp\".");
-						if (typeof timeout !== "number" || !(timeout > 0) || !Number.isFinite(timeout)) throw new Error("`timeout` must be a positive number of seconds for send().");
+						if (delivery !== "followUp") throw new Error("`timeout` is only valid when `deliverAs` is `followUp`.");
+						if (typeof timeout !== "number" || !(timeout > 0) || !Number.isFinite(timeout)) throw new Error("`timeout` must be a positive number of seconds for `send()`.");
 					}
 					const agent = agents.ownedTarget(aid).record, ids = visibleIds(aid, false);
 					const body = schema === undefined ? message : `${message}\n\nWhen done, call \`${SUBMIT_RESULT_TOOL_NAME}\` with a \`value\` that matches this JSON Schema:\n${JSON.stringify(schema)}`;

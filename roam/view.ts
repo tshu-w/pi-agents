@@ -100,7 +100,7 @@ export function stateOf(state: State, id: string, busy: boolean): AgentState {
 
 /** Resolves an id, a name, or a unique id prefix among the visible Agents. */
 export function resolve(entries: Entry[], target: string, others: readonly string[] = []): Entry {
-	if (!target) throw new Error(`No visible Agent matches "${target}". Use list to find Agents.`);
+	if (!target) throw new Error(`No visible Agent matches "${target}". Use \`list\` to find Agents.`);
 	const byId = entries.find((entry) => entry.id === target);
 	if (byId) return byId;
 	const named = entries.filter((entry) => entry.name === target);
@@ -113,7 +113,7 @@ export function resolve(entries: Entry[], target: string, others: readonly strin
 		);
 	let matches = named;
 	if (matches.length === 0) matches = entries.filter((entry) => entry.id.startsWith(target));
-	if (matches.length === 0) throw new Error(`No visible Agent matches "${target}". Use list to find Agents.`);
+	if (matches.length === 0) throw new Error(`No visible Agent matches "${target}". Use \`list\` to find Agents.`);
 	// A prefix the caller's own id also starts with names it too (its own session id, not an entry here).
 	const also =
 		named.length === 0 ? others.filter((id) => id.startsWith(target) && !matches.some((m) => m.id === id)) : [];

@@ -50,7 +50,7 @@ export function registerAgentTool(
 		promptSnippet: "Create, message, and coordinate Agents",
 		promptGuidelines: [
 			"Use `agent(action='spawn', name=..., message=...)` for concrete, bounded work with a clear expected result.",
-			"Keep each `agent` spawn message self-contained; use `context='fork'` only when the Agent needs the caller's conversation.",
+			"Keep each `agent` `spawn` message self-contained; use `context='fork'` only when the Agent needs the caller's conversation.",
 			"For independent work, use `agent` to start the Agents in parallel, each with a non-overlapping responsibility.",
 			"Use `agent(action='wait', ...)` only when your next step or answer depends on Agent results. Use one longer wait instead of repeated short polling.",
 		],
@@ -59,15 +59,15 @@ export function registerAgentTool(
 			name: Type.Optional(Type.String({ description: "Name of the new Agent for `spawn`; unique among the caller's Agents." })),
 			message: Type.Optional(Type.String({ description: "Non-empty text for `spawn` or `send`." })),
 			cwd: Type.Optional(Type.String({ description: "Working directory for `spawn` (default: the caller's current working directory)." })),
-			context: Type.Optional(StringEnum(["fresh", "fork"] as const, { description: "Context for `spawn` (default: fresh). fresh starts without the caller's conversation; fork snapshots it." })),
+			context: Type.Optional(StringEnum(["fresh", "fork"] as const, { description: "Context for `spawn` (default: fresh). `fresh` starts without the caller's conversation; `fork` snapshots it." })),
 			model: Type.Optional(Type.String({ description: "Model for `spawn` as provider/modelId (default: the caller's model)." })),
-			thinkingLevel: Type.Optional(StringEnum(THINKING_LEVELS, { description: "Thinking level for `spawn`: off, minimal, low, medium, high, xhigh, or max (default: the caller's level)." })),
+			thinkingLevel: Type.Optional(StringEnum(THINKING_LEVELS, { description: "Thinking level for `spawn`: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max` (default: the caller's level)." })),
 			disown: Type.Optional(Type.Boolean({ description: "For `spawn`, start a root Agent the caller does not own (default: false)." })),
 			target: Type.Optional(Type.Union([Type.String(), Type.Array(Type.String())], { description: "Agent ID, name, or unique ID prefix for `send`, `wait`, `read`, or `interrupt`. `wait` and `send` with `deliverAs='write'` also accept an array. When omitted for `wait`, selects all owned Agents with pending inputs." })),
-			deliverAs: Type.Optional(StringEnum(["followUp", "steer", "write"] as const, { description: "Delivery for `send` (default: followUp). followUp, for a new task: after the recipient's current turn ends, as a turn of its own. steer, to correct or add to its current work: after its current tool calls, before the next model call. write, for notes it need not act on: like steer, but does not wake an idle recipient and has no result." })),
+			deliverAs: Type.Optional(StringEnum(["followUp", "steer", "write"] as const, { description: "Delivery for `send` (default: followUp). `followUp`, for a new task: after the recipient's current turn ends, as a turn of its own. `steer`, to correct or add to its current work: after its current tool calls, before the next model call. `write`, for notes it need not act on: like `steer`, but does not wake an idle recipient and has no result." })),
 			timeout: Type.Optional(Type.Number({ minimum: 10, maximum: 3600, description: "Maximum seconds for `wait` (default: 300, min: 10, max: 3600). Timeout does not interrupt Agents." })),
 			query: Type.Optional(Type.String({ description: "Search query for `list`, matching ID, name, cwd, summaries, and user messages. Case-insensitive; spaces mean AND; `|` means OR." })),
-			state: Type.Optional(StringEnum(["running", "waiting", "queued", "idle"] as const, { description: "State for `list`: running (processing an input), waiting (turn ended; resumes when its background work returns), queued (input awaiting a slot), or idle (nothing pending)." })),
+			state: Type.Optional(StringEnum(["running", "waiting", "queued", "idle"] as const, { description: "State for `list`: `running` (processing an input), `waiting` (turn ended; resumes when its background work returns), `queued` (input awaiting a slot), or `idle` (nothing pending)." })),
 			limit: Type.Optional(Type.Integer({ minimum: 1, description: "Maximum Agents returned by `list` or entries by `read` (default: 20, max: 200), or lines to read for `read` with `entryId` (default: all lines)." })),
 			offset: Type.Optional(Type.Integer({ minimum: 0, description: "Number of Agents to skip for `list` or of the latest entries for `read` (default: 0), or the line to start from for `read` with `entryId` (1-indexed, default: 1)." })),
 			entryId: Type.Optional(Type.String({ description: "Entry ID for `read`, to read that entry in full." })),
@@ -146,8 +146,8 @@ export function registerAgentTool(
 				}
 				case "read": {
 					rejectFields(params, "read", REJECTED);
-					if (!targets?.length) throw new Error("`target` is required for read.");
-					if (targets.length > 1) throw new Error("`target` must name one Agent for read.");
+					if (!targets?.length) throw new Error("`target` is required for `read`.");
+					if (targets.length > 1) throw new Error("`target` must name one Agent for `read`.");
 					if (params.entryId === undefined && (params.limit ?? 0) > 200) throw new Error("`limit` must not exceed 200.");
 					const all = await visible(self, signal), entry = resolveIn(all, targets[0]!), who = label(entry, all.map(e => e.id));
 					const conv = nodes.get(entry.id)?.conversation?.() ?? storedConversation(entry.sessionFile);
@@ -156,8 +156,8 @@ export function registerAgentTool(
 				}
 				case "interrupt": {
 					rejectFields(params, "interrupt", REJECTED);
-					if (!targets?.length) throw new Error("`target` is required for interrupt.");
-					if (targets.length > 1) throw new Error("`target` must name one Agent for interrupt.");
+					if (!targets?.length) throw new Error("`target` is required for `interrupt`.");
+					if (targets.length > 1) throw new Error("`target` must name one Agent for `interrupt`.");
 					const agent = agents.ownedTarget(targets[0]!), interrupted = await agents.abort(agent, { silent: true });
 					return { content: [{ type: "text", text: `Agent ${label(agent.record, agents.ids())} ${interrupted ? "interrupted" : "has no turn or queued inputs"}.` }], details: { id: agent.record.id, interrupted } };
 				}

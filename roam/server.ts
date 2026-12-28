@@ -36,7 +36,7 @@ import { REPLY_NOTE } from "./text.ts";
 const AllSessions = agentsPlugin.selection("sessions", { kinds: [SessionWorkspace], depth: "everything", sort: [] });
 
 /** The refusal of a session the caller does not see (pi-agents' words for an unknown target). */
-const notVisible = (session: string) => forbidden(`No visible Agent matches "${session}". Use list to find Agents.`);
+const notVisible = (session: string) => forbidden(`No visible Agent matches "${session}". Use \`list\` to find Agents.`);
 
 /** A session's creator: its maker's row, else the owner (whose make writes no maker row). */
 async function creatorOf(session: SessionId, root: Ctx<PiRoamPrincipal>): Promise<PersonId> {
@@ -138,7 +138,7 @@ async function withAgent<T>(
 	} finally {
 		things.release();
 	}
-	if (thing === undefined) throw forbidden(`No visible Agent matches "${session}". Use list to find Agents.`);
+	if (thing === undefined) throw forbidden(`No visible Agent matches "${session}". Use \`list\` to find Agents.`);
 	const agent = await root.get(AgentKind.contract, { workspace: session as WorkspaceId, thing: thing as never });
 	try {
 		return await fn(agent);

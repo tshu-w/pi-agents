@@ -98,7 +98,7 @@ export class Programs {
 		const exact = this.programs.get(id);
 		if (exact) return exact;
 		const matches = [...this.programs.values()].filter(({ record }) => record.id.startsWith(id));
-		if (!matches.length) throw new Error(`No Program matches "${id}". Use list to find Programs.`);
+		if (!matches.length) throw new Error(`No Program matches "${id}". Use \`list\` to find Programs.`);
 		if (matches.length > 1) throw new Error(`"${id}" matches several Programs: ${matches.map(({ record }) => this.label(record)).join(", ")}. Retry with a longer ID prefix.`);
 		return matches[0]!;
 	}

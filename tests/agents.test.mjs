@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
-import { resolveIn, shortId } from "../src/agents/registry.ts";
+import { messageBody, messageText, resolveIn, shortId } from "../src/agents/registry.ts";
 import { answered } from "../src/roots/report.ts";
 import { TreeScheduler } from "../src/agents/scheduler.ts";
 import { deferred, hold, waitFor } from "../src/agents/wait.ts";
@@ -436,7 +436,7 @@ test("read shows an Agent's latest entries oldest first, or one in full, also wh
 	assert.equal(await root.call({ action: "read", target: id, offset: total }), `No entries at offset ${total} (total: ${total}).`);
 	assert.match(await root.call({ action: "read", target: short, entryId: answer.entryId }), new RegExp(`^${answer.entryId}  assistant  [^\\n]*\\nanswer:two\\|seen:one,two$`));
 	await assert.rejects(root.call({ action: "read", target: "worker", entryId: "zzzz" }), new RegExp(`^Error: No entry zzzz in the conversation of worker \\(${short}\\)\\.$`));
-	await assert.rejects(root.call({ action: "read", target: "nobody" }), /No visible Agent matches "nobody"/);
+	await assert.rejects(root.call({ action: "read", target: "nobody" }), /^Error: No visible Agent matches "nobody"\. Use `list` to find Agents\.$/);
 	// Its own conversation too.
 	assert.match(await root.call({ action: "read", target: root.session.sessionManager.getSessionId() }), / latest entries /);
 	// While it works, what it has stored so far.
@@ -520,19 +520,32 @@ test("the user's input from the viewer reaches the Agent without a sender header
 test("agent names the parameters a call lacks or its action does not take, and its limits in plain numbers", async (t) => {
 	const root = await startRoot();
 	t.after(() => root.close());
-	assert.match(root.session.getToolDefinition("agent").description, / share 3 execution slots and a limit of 8 inputs /);
-	await assert.rejects(root.call({ action: "spawn" }), /^Error: `name` and `message` are required for spawn\.$/);
-	await assert.rejects(root.call({ action: "spawn", name: "a", message: " " }), /^Error: `message` is required for spawn\.$/);
-	await assert.rejects(root.call({ action: "send", message: "x" }), /^Error: `target` is required for send\.$/);
-	await assert.rejects(root.call({ action: "send", target: [] }), /^Error: `target` and `message` are required for send\.$/);
-	await assert.rejects(root.call({ action: "read" }), /^Error: `target` is required for read\.$/);
-	await assert.rejects(root.call({ action: "read", target: ["a", "b"] }), /^Error: `target` must name one Agent for read\.$/);
-	await assert.rejects(root.call({ action: "interrupt" }), /^Error: `target` is required for interrupt\.$/);
-	await assert.rejects(root.call({ action: "interrupt", target: [] }), /^Error: `target` is required for interrupt\.$/);
-	await assert.rejects(root.call({ action: "interrupt", target: ["a", "b"] }), /^Error: `target` must name one Agent for interrupt\.$/);
-	await assert.rejects(root.call({ action: "send", target: "a", message: "x", cwd: "/" }), /^Error: `cwd` is only valid for spawn\.$/);
-	await assert.rejects(root.call({ action: "spawn", name: "a", message: "x", limit: 1 }), /^Error: `limit` is only valid for list and read\.$/);
-	await assert.rejects(root.call({ action: "list", target: "a", timeout: 10 }), /^Error: `target` is only valid for send, wait, read, and interrupt\. `timeout` is only valid for wait\.$/);
+	const agentTool = root.session.getToolDefinition("agent");
+	assert.match(agentTool.description, / share 3 execution slots and a limit of 8 inputs /);
+	const param = (name) => agentTool.parameters.properties[name].description;
+	assert.match(param("context"), /\(default: fresh\)\. `fresh` starts without the caller's conversation; `fork` snapshots it\.$/);
+	assert.match(param("thinkingLevel"), /: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max` \(default/);
+	assert.match(param("deliverAs"), /\(default: followUp\)\. `followUp`, for a new task: .* `steer`, to correct .* `write`, for notes it need not act on: like `steer`, but/);
+	assert.match(param("state"), /: `running` \(processing an input\), `waiting` \(.*\), `queued` \(.*\), or `idle` \(nothing pending\)\.$/);
+	await assert.rejects(root.call({ action: "spawn" }), /^Error: `name` and `message` are required for `spawn`\.$/);
+	await assert.rejects(root.call({ action: "spawn", name: "a", message: " " }), /^Error: `message` is required for `spawn`\.$/);
+	await assert.rejects(root.call({ action: "send", message: "x" }), /^Error: `target` is required for `send`\.$/);
+	await assert.rejects(root.call({ action: "send", target: [] }), /^Error: `target` and `message` are required for `send`\.$/);
+	await assert.rejects(root.call({ action: "read" }), /^Error: `target` is required for `read`\.$/);
+	await assert.rejects(root.call({ action: "read", target: ["a", "b"] }), /^Error: `target` must name one Agent for `read`\.$/);
+	await assert.rejects(root.call({ action: "interrupt" }), /^Error: `target` is required for `interrupt`\.$/);
+	await assert.rejects(root.call({ action: "interrupt", target: [] }), /^Error: `target` is required for `interrupt`\.$/);
+	await assert.rejects(root.call({ action: "interrupt", target: ["a", "b"] }), /^Error: `target` must name one Agent for `interrupt`\.$/);
+	await assert.rejects(root.call({ action: "send", target: "a", message: "x", cwd: "/" }), /^Error: `cwd` is only valid for `spawn`\.$/);
+	await assert.rejects(root.call({ action: "spawn", name: "a", message: "x", limit: 1 }), /^Error: `limit` is only valid for `list` and `read`\.$/);
+	await assert.rejects(root.call({ action: "list", target: "a", timeout: 10 }), /^Error: `target` is only valid for `send`, `wait`, `read`, and `interrupt`\. `timeout` is only valid for `wait`\.$/);
+});
+
+test("an input carries the reply note in today's words, and a body is found under the notes inputs carried before", () => {
+	const peer = { id: "ab", name: "peer" };
+	assert.equal(messageText(peer, false, "followUp", "hi", ["ab"]), '<agent-message name="peer" id="ab" note="The sender does not see your answer; use `send` to reply">\nhi\n</agent-message>');
+	for (const note of ["", ' note="Reply with send"', ' note="The sender does not see your answer; use send to reply"', ' note="The sender does not see your answer; use `send` to reply"'])
+		assert.equal(messageBody(`<agent-message name="peer" id="ab"${note}>\nhi\n</agent-message>`, peer), "hi");
 });
 
 test("inputs queue for a slot and are rejected beyond the input limit", async () => {
