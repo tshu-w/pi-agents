@@ -105,7 +105,7 @@ Create, message, and coordinate Agents
 #### `promptGuidelines`
 
 - Use `agent(action='spawn', name=..., message=...)` for concrete, bounded work with a clear expected result.
-- Keep each `agent` `spawn` message self-contained; use `context='fork'` only when the Agent needs the caller's conversation.
+- Keep each `agent` `spawn` message self-contained; use `context=fork` only when the Agent needs the caller's conversation.
 - For independent work, use `agent` to start the Agents in parallel, each with a non-overlapping responsibility.
 - Use `agent(action='wait', ...)` only when your next step or answer depends on Agent results. Use one longer wait instead of repeated short polling.
 
@@ -119,7 +119,7 @@ Create, message, and coordinate Agents
 - `model`: Model for `spawn` as provider/modelId (default: the caller's model).
 - `thinkingLevel`: Thinking level for `spawn`: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max` (default: the caller's level).
 - `disown`: For `spawn`, start a root Agent the caller does not own (default: false).
-- `target`: Agent ID, name, or unique ID prefix for `send`, `wait`, `read`, or `interrupt`. `wait` and `send` with `deliverAs='write'` also accept an array. When omitted for `wait`, selects all owned Agents with pending inputs.
+- `target`: Agent ID, name, or unique ID prefix for `send`, `wait`, `read`, or `interrupt`. `wait` and `send` with `deliverAs=write` also accept an array. When omitted for `wait`, selects all owned Agents with pending inputs.
 - `deliverAs`: Delivery for `send` (default: followUp). `followUp`, for a new task: after the recipient's current turn ends, as a turn of its own. `steer`, to correct or add to its current work: after its current tool calls, before the next model call. `write`, for notes it need not act on: like `steer`, but does not wake an idle recipient and has no result.
 - `timeout`: Maximum seconds for `wait` (default: 300, min: 10, max: 3600). Timeout does not interrupt Agents.
 - `query`: Search query for `list`, matching ID, name, cwd, summaries, and user messages. Case-insensitive; spaces mean AND; `|` means OR.

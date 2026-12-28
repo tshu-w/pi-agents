@@ -1163,7 +1163,7 @@ test("registerProgramTools forwards getPendingNamespaces through executeProgram 
 test("the agent and program tools give their usage guidelines once in the system prompt", async () => {
 	const guidelines = [
 		"Use `agent(action='spawn', name=..., message=...)` for concrete, bounded work with a clear expected result.",
-		"Keep each `agent` `spawn` message self-contained; use `context='fork'` only when the Agent needs the caller's conversation.",
+		"Keep each `agent` `spawn` message self-contained; use `context=fork` only when the Agent needs the caller's conversation.",
 		"For independent work, use `agent` to start the Agents in parallel, each with a non-overlapping responsibility.",
 		"Use `agent(action='wait', ...)` only when your next step or answer depends on Agent results. Use one longer wait instead of repeated short polling.",
 		"Use `program(action='run', code=...)` to call tools or Agents several times without a model turn between the calls, for example to read many files, filter large tool output, fan out Agents, or loop until a condition holds.",
