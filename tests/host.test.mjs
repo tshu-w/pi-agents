@@ -1,7 +1,8 @@
 import "./isolated.mjs";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { createRequire } from "node:module";
 import net from "node:net";
@@ -44,7 +45,9 @@ Object.assign(process.env, {
 });
 const plainEnv = { ...process.env, NODE_OPTIONS: `--import=${process.env.PI_TEST_NET_GATE}` };
 const { until, PI_PACKAGE } = await import("./pi.mjs");
-const { statePaths } = await import("../src/roots/paths.mjs");
+const { sessionDir, statePaths } = await import("../src/roots/paths.mjs");
+const { sendViaDaemon } = await import("../src/daemon/client.mjs");
+const { findExecutableOnPath } = await import("../src/pi.mjs");
 const { attach, hostSessionFile, listHosts, startHost } = await import("../src/host/client.mjs");
 const { FRAME, frame, json, readFrames } = await import("../src/host/frames.mjs");
 const { openStream, request } = await import("../src/roots/transport.mjs");
@@ -725,6 +728,138 @@ test("attach handles split ALT_SCREEN and Kitty detach sequences across chunks",
 	server.close();
 });
 
+// Another Pi, of another version, that a later Session ran.
+const nextPiDir = join(home, "next-pi");
+mkdirSync(nextPiDir);
+writeFileSync(join(nextPiDir, "package.json"), JSON.stringify({ name: "@earendil-works/pi-coding-agent", version: "0.0.1-next" }));
+function startNextPi(t) {
+	const seen = join(paths.state, "pi", "seen.json"), saved = readFileSync(seen, "utf8");
+	writeFileSync(seen, JSON.stringify({ dir: nextPiDir, id: randomUUID() }));
+	t.after(() => writeFileSync(seen, saved));
+}
+// Each Pi's clock runs fast from its own start, so the time from one to the other can come out negative.
+const SWITCH_LINE = /^\[pi-agents\] switch reason="[^"]+" stale_to_exit_ms=\d+ interrupted_commands=0 exit_to_reopen_ms=-?\d+ first_turn_cache_read=\d+ first_turn_cache_write=\d+$/gm;
+const switchLines = () => readFileSync(paths.hostLog, "utf8").match(SWITCH_LINE)?.length ?? 0;
+
+test("an RPC client's idle Session out of date switches to a new host once a background command ends, keeping its Session", async (t) => {
+	const client = rpc([]);
+	const { sessionId, sessionFile } = (await client.call({ type: "get_state" })).data;
+	await client.call({ type: "prompt", message: "one" });
+	await client.find((record) => answered([record], "answer:one"), "answer");
+	const [host] = await listHosts(paths);
+	const busy = `${process.env.AGENTS_TEST_RELEASE}-busy`;
+	writeFileSync(busy, "");
+	t.after(() => rmSync(busy, { force: true }));
+	const logged = switchLines();
+	startNextPi(t);
+	// Over 5 minutes pass in Pi's clock.
+	await delay(4000);
+	assert.deepEqual((await listHosts(paths)).map((entry) => entry.pid), [host.pid]);
+	rmSync(busy);
+	const next = await until(async () => (await listHosts(paths)).find((entry) => entry.session?.id === sessionId && entry.pid !== host.pid), "the new host");
+	const state = (await client.call({ type: "get_state" })).data;
+	assert.deepEqual([state.sessionId, state.sessionFile], [sessionId, sessionFile]);
+	assert.ok(state.messageCount > 0);
+	// Its first turn there ends the line.
+	await client.call({ type: "prompt", message: "two" });
+	await until(() => switchLines() === logged + 1, "the switch logged");
+	assert.match(readFileSync(paths.hostLog, "utf8"), /reason="pi \S+→0\.0\.1-next"/);
+	assert.equal(await client.end(), 0);
+	await stopHosts([next]);
+});
+
+test("an RPC client's idle Session switches to a new host once an extension it loaded has a new commit, not an uncommitted change", async (t) => {
+	const plugin = join(home, "switch-plugin");
+	const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd: plugin, encoding: "utf8" });
+	mkdirSync(plugin);
+	writeFileSync(join(plugin, "package.json"), JSON.stringify({ name: "switch-plugin", version: "1.0.0" }));
+	writeFileSync(join(plugin, "index.mjs"), "export default function () {}\n");
+	git("init", "-q");
+	git("add", "-A");
+	git("commit", "-qm", "first");
+	const settingsFile = join(agentDir, "settings.json");
+	const settings = readFileSync(settingsFile, "utf8");
+	writeFileSync(settingsFile, JSON.stringify({ ...JSON.parse(settings), extensions: [...JSON.parse(settings).extensions, join(plugin, "index.mjs")] }));
+	t.after(() => writeFileSync(settingsFile, settings));
+	const client = rpc([]);
+	const { sessionId } = (await client.call({ type: "get_state" })).data;
+	await client.call({ type: "prompt", message: "one" });
+	await client.find((record) => answered([record], "answer:one"), "answer");
+	const [host] = await listHosts(paths);
+	const logged = switchLines();
+	writeFileSync(join(plugin, "index.mjs"), "export default function () {} // edited\n");
+	await delay(4000);
+	assert.deepEqual((await listHosts(paths)).map((entry) => entry.pid), [host.pid]);
+	git("commit", "-qam", "next");
+	const next = await until(async () => (await listHosts(paths)).find((entry) => entry.session?.id === sessionId && entry.pid !== host.pid), "the new host");
+	await client.call({ type: "prompt", message: "two" });
+	await until(() => switchLines() === logged + 1, "the switch logged");
+	assert.match(readFileSync(paths.hostLog, "utf8"), /reason="plugin switch-plugin [0-9a-f]{7}→[0-9a-f]{7}"/);
+	assert.equal(await client.end(), 0);
+	await stopHosts([next]);
+});
+
+test("a prompt and a message that reach a Session as it switches enter the reopened Session, each once", async (t) => {
+	const settingsFile = join(agentDir, "settings.json");
+	const settings = readFileSync(settingsFile, "utf8");
+	writeFileSync(settingsFile, JSON.stringify({ ...JSON.parse(settings), extensions: [model, fixture("shutdown-extension.mjs"), extension, dialog] }));
+	t.after(() => writeFileSync(settingsFile, settings));
+	const hold = `${process.env.AGENTS_TEST_RELEASE}-hold-shutdown`, stopping = `${process.env.AGENTS_TEST_RELEASE}-stopping`;
+	t.after(() => { rmSync(hold, { force: true }); rmSync(stopping, { force: true }); });
+	const client = rpc([]);
+	const { sessionId, sessionFile } = (await client.call({ type: "get_state" })).data;
+	await client.call({ type: "prompt", message: "one" });
+	await client.find((record) => answered([record], "answer:one"), "answer");
+	const [host] = await listHosts(paths);
+	writeFileSync(hold, "");
+	startNextPi(t);
+	// The hand-over has begun and the Session is shutting down.
+	await until(() => existsSync(stopping), "the hand-over");
+	const prompting = client.call({ type: "prompt", message: "during" });
+	const delivering = sendViaDaemon(paths, { id: randomUUID(), user: true, recipient: sessionId, body: "delivered" }, {
+		sessionDir: sessionDir(), launch: { command: findExecutableOnPath("pi"), args: [], env: process.env },
+	});
+	let delivered = false;
+	void delivering.then(() => { delivered = true; });
+	await delay(500);
+	// Neither has gone in, nor has the client heard back.
+	assert.equal(client.records.some((record) => record.type === "response" && record.id === "r3"), false);
+	assert.equal(readFileSync(sessionFile, "utf8").includes("during"), false);
+	assert.equal(delivered, false);
+	rmSync(hold);
+	assert.equal((await prompting).success, true);
+	await delivering;
+	const next = await until(async () => (await listHosts(paths)).find((entry) => entry.session?.id === sessionId && entry.pid !== host.pid), "the new host");
+	const users = (text) => readFileSync(sessionFile, "utf8").trim().split("\n").map((line) => JSON.parse(line))
+		.filter((entry) => entry.type === "message" && entry.message.role === "user" && entry.message.content.some((part) => part.text === text)).length;
+	await until(() => users("during") && users("delivered") && readFileSync(sessionFile, "utf8").includes("answer:delivered"), "both in the Session");
+	await delay(500);
+	assert.deepEqual([users("during"), users("delivered")], [1, 1]);
+	assert.equal(client.records.filter((record) => record.type === "response" && record.success === false).length, 0);
+	assert.equal(await client.end(), 0);
+	await stopHosts([next]);
+});
+
+test("a terminal attached to a Session out of date gets one notice and keeps it, and the Session switches once detached", async (t) => {
+	const opener = terminal([]);
+	const host = await waitHost();
+	opener.child.write("hello");
+	await until(() => opener.text().includes("hello"), "typed");
+	opener.child.write("\r");
+	await until(() => opener.text().includes("answer:hello"), "answer");
+	startNextPi(t);
+	// The rest of it may wrap.
+	const notice = /Pi was updated to 0\.0\.1-next|Pi 0\.0\.1-next is installed/g;
+	await until(() => notice.test(opener.text()), "the notice");
+	await delay(4000);
+	assert.equal(opener.text().match(notice).length, 1);
+	assert.deepEqual((await listHosts(paths)).map((entry) => entry.pid), [host.pid]);
+	await detach(opener);
+	// Before the 10 minutes of an idle exit, 6 seconds here.
+	await until(async () => !(await listHosts(paths)).some((entry) => entry.pid === host.pid), "the switch", 5500);
+	assert.ok(existsSync(join(paths.state, "switches", `${host.session.id}.json`)));
+});
+
 test("RPC client returns errors for JSON null and switch_session without sessionPath", async () => {
 	const rpcClient = rpc([]);
 	rpcClient.write("null\n");
@@ -762,7 +897,7 @@ test("hostExtension onChange invokes remaining listeners when one unsubscribes",
 			getSessionName: () => "test",
 			events: { emit: () => {} },
 		};
-		const host = hostExtension(pi, { treeIdle: () => true, rpcClients: () => 0 });
+		const host = hostExtension(pi, { treeIdle: () => true, rpcClients: () => 0, handOver: { next: () => undefined, busy: () => false, begin() {}, end() {} } });
 		assert.ok(host);
 		handlers.get("session_start")({}, {
 			cwd: home,

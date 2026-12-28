@@ -85,6 +85,28 @@ export function notePiPackage(remember, dir) {
   if (readJson(file).dir !== dir) try { atomicWriteSync(file, JSON.stringify({ dir, id: randomUUID() })); } catch {}
 }
 
+/**
+ * The Pi that Pi `version`, from `dir`, should give way to, as `{ dir, version }`, either unknown when undefined: `dir`
+ * itself once it holds another version or none, or else the directory of the latest session (`notePiPackage`) when that
+ * holds another version. Undefined while this Pi is current; with `dir` undefined, only a later session tells.
+ */
+export function nextPi(remember, dir, version) {
+  const own = dir === undefined ? version : piVersion(dir);
+  if (own !== undefined && own !== version) return { dir, version: own };
+  const noted = readJson(join(remember, 'seen.json')).dir;
+  const other = typeof noted === 'string' && noted !== dir ? piVersion(noted) : undefined;
+  if (other !== undefined && other !== version) return { dir: noted, version: other };
+  if (own === undefined) return {};
+}
+
+/** The version of the Pi package in `dir`, if it holds one. */
+export function piVersion(dir) {
+  try {
+    const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
+    return pkg.name === PACKAGE && typeof pkg.version === 'string' ? pkg.version : undefined;
+  } catch {}
+}
+
 const DAY = 86_400_000;
 const isBuilt = dir => isPackage(dir) && existsSync(join(dir, 'dist/cli/args.js'));
 

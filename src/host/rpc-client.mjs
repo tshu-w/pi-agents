@@ -21,9 +21,10 @@ async function connect(paths, id, handlers, live, role = 'rpc') {
       const status = await request(socket, { action: 'status' });
       if (status.ready) {
         if (status.availabilityError) throw new Error(`The Session cannot run unattended: ${status.availabilityError}. Open it in Pi first.`);
-        return { status, stream: await openStream(socket, { action: 'stream', role }, handlers) };
+        return { status, stream: await openStream(socket, { action: 'stream', role, ...(role === 'rpc' && { resend: true }) }, handlers) };
       }
-    } catch (e) { if (!['ENOENT', 'ECONNREFUSED', 'NOT_READY'].includes(e.code)) throw e; }
+    // A Session exiting, as to switch to updated code, may close as the stream opens.
+    } catch (e) { if (!['ENOENT', 'ECONNREFUSED', 'NOT_READY', 'SERVER_CLOSED', 'CONNECTION_CLOSED'].includes(e.code)) throw e; }
     if (!live()) throw stopped(paths);
     if (performance.now() > deadline) throw new Error(`The Session did not become ready. See ${paths.hostLog}`);
     await delay(50);
@@ -211,26 +212,32 @@ async function rpc({ start, open, dist }) {
   };
 
   async function connection(connecting) {
-    const conn = { retired: false, pending: [] };
+    let closed;
+    const conn = { retired: false, pending: [], handover: false, closed: new Promise(r => { closed = r; }) };
     return Object.assign(conn, await connecting({
       onMessage(v) {
         if (conn.retired) return;
+        // The Session hands over to updated code: it runs no command it has not answered, which go again to it reopened.
+        if (v.type === 'pi_agents_handover') { conn.handover = true; return; }
         if (v.type === 'response') {
-          const at = conn.pending.findIndex(e => e.command?.id === v.id && e.command?.type === v.command);
+          const at = conn.pending.findIndex(e => !e.again && e.command?.id === v.id && e.command?.type === v.command);
+          // The Session refused it as it switches to another Pi: it goes again to the Session reopened there.
+          if (at >= 0 && v.retryable === true) { conn.pending[at].again = true; return; }
           const [e] = at >= 0 ? conn.pending.splice(at, 1) : [];
           if (e?.resolve) return e.resolve(v);
         }
         write(v);
       },
       onClose() {
+        closed();
         if (conn.retired) return;
-        const reads = conn.pending.filter(({ command }) => READS.has(command?.type));
-        conn.pending = conn.pending.filter(e => !reads.includes(e));
+        const again = conn.pending.filter(e => conn.handover || e.again || READS.has(e.command?.type));
+        conn.pending = conn.pending.filter(e => !again.includes(e));
         retire(conn, 'The Session stopped.');
         reopening = connection(h => open(conn.status.sessionFile, conn.status.cwd, h)).then(next => {
-          if (current === conn) { use(next); for (const { command, resolve } of reads) send(command, resolve); return; }
+          if (current === conn) { use(next); for (const { command, resolve } of again) send(command, resolve); return; }
           next.retired = true; next.stream.close();
-          for (const { command, resolve } of reads) (resolve ?? write)(failure(command, 'The Session stopped.'));
+          for (const { command, resolve } of again) (resolve ?? write)(failure(command, 'The Session stopped.'));
         }, fail);
       },
     }));
@@ -262,5 +269,17 @@ async function rpc({ start, open, dist }) {
 
   use(await connection(start));
   attachJsonlLineReader(process.stdin, line => enqueue(() => handle(line)));
-  process.stdin.on('end', () => enqueue(async () => { await reopening; current.retired = true; current.stream.close(); }));
+  // The client ends once the Session has read all it sent: a read answered after them says so. A Session handing over
+  // answers none, and the client sends them again to it reopened, then asks again.
+  let flushes = 0;
+  process.stdin.on('end', () => enqueue(async () => {
+    for (;;) {
+      await reopening;
+      const conn = current;
+      if (conn.retired) break;
+      const read = new Promise(r => send({ id: `pd-end-${++flushes}`, type: 'get_state' }, r));
+      if (await Promise.race([read, conn.closed.then(() => false)]) && current === conn && !conn.retired) break;
+    }
+    current.retired = true; current.stream.close();
+  }));
 }

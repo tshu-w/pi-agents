@@ -9,6 +9,7 @@ import { admit, agentSession, forwardUI, lane, type Job, type Lane } from "./rpc
 type Patchable = Record<PropertyKey, any>;
 export interface RpcChannel { signal: AbortSignal; send(value: object): void; onMessage(listener: (value: any) => void): void; }
 let toJsonEvent: ((event: unknown) => object) | undefined;
+export const HANDOVER = "pi_agents_handover";
 
 function branch(manager: SessionManager, leafId: string | null, parentSession: string | undefined): string {
 	const copy = SessionManager.inMemory(manager.getCwd(), undefined, leafId ? [manager.getHeader()!, ...manager.getEntries()] : undefined);
@@ -65,7 +66,8 @@ async function drain(session: Patchable, cur: Lane): Promise<void> {
 const HANDLERS: Record<string, (cur: Patchable, cmd: Patchable, reply: (v: object) => void) => unknown> = {
 	prompt: (cur, cmd, reply) => {
 		let preflight = false;
-		void cur.prompt(cmd.message, {
+		// Settled once the prompt ran, or once Pi put it off to after `agent_settled` handlers, which then run it.
+		return cur.prompt(cmd.message, {
 			images: cmd.images, streamingBehavior: cmd.streamingBehavior, source: "rpc",
 			preflightResult: (disposition: string) => { preflight = true; reply({ id: cmd.id, type: "response", command: "prompt", success: true, data: { disposition } }); },
 		}).catch((e: Error) => { if (!preflight) reply({ id: cmd.id, type: "response", command: "prompt", success: false, error: e.message }); });
@@ -138,13 +140,14 @@ const HANDLERS: Record<string, (cur: Patchable, cmd: Patchable, reply: (v: objec
 };
 
 export function createRpc() {
-	const clients = new Set<RpcChannel>(), printers = new Set<RpcChannel>();
-	let session: Patchable | undefined, unsubscribe: (() => void) | undefined;
+	// Clients that send again what a Session handing over did not answer (`pd --mode rpc`), told once it hands over.
+	const clients = new Set<RpcChannel>(), printers = new Set<RpcChannel>(), resenders = new Set<RpcChannel>();
+	let session: Patchable | undefined, unsubscribe: (() => void) | undefined, handling = 0, refusal: string | undefined, handedOver = false;
 	const broadcast = (v: object) => { for (const c of clients) c.send(v); };
 
 	return {
 		async prepare(): Promise<void> { toJsonEvent ??= (await import(pathToFileURL(join(getPackageDir(), "dist/modes/json-event.js")).href)).toJsonEvent; },
-		open(manager: ExtensionContext["sessionManager"], channel: RpcChannel): { header: unknown } {
+		open(manager: ExtensionContext["sessionManager"], channel: RpcChannel, resend = false): { header: unknown } {
 			const cur = agentSession(manager);
 			if (!cur) throw new Error("The Session is not ready.");
 			if (session !== cur) {
@@ -153,17 +156,24 @@ export function createRpc() {
 				forwardUI(manager, r => broadcast({ type: "extension_ui_request", id: randomUUID(), ...r }));
 			}
 			clients.add(channel);
-			channel.signal.addEventListener("abort", () => clients.delete(channel), { once: true });
+			if (resend) { resenders.add(channel); if (handedOver) channel.send({ type: HANDOVER }); }
+			channel.signal.addEventListener("abort", () => { clients.delete(channel); resenders.delete(channel); }, { once: true });
 			channel.onMessage(async cmd => {
-				let id, type;
+				const id = cmd?.id, type = cmd?.type;
+				if (type === "extension_ui_response") return;
+				// Once the Session hands over to updated code, commands go to it reopened there; pd sends them again.
+				if (refusal !== undefined) return channel.send({ id, type: "response", command: type, success: false, error: refusal, retryable: true });
+				let open = true;
+				const done = () => { if (open) { open = false; handling--; } };
+				const reply = (v: object) => { done(); channel.send(v); };
+				handling++;
 				try {
-					id = cmd?.id; type = cmd?.type;
-					if (type === "extension_ui_response") return;
 					const fn = typeof type === "string" && Object.hasOwn(HANDLERS, type) ? HANDLERS[type] : undefined;
-					if (!fn) return channel.send({ id, type: "response", command: type, success: false, error: `Unknown command: ${type}` });
-					const data = await fn(session!, cmd, v => channel.send(v));
-					if (type !== "prompt") channel.send({ id, type: "response", command: type, success: true, ...(data !== undefined && { data }) });
-				} catch (e) { channel.send({ id, type: "response", command: type, success: false, error: e instanceof Error ? e.message : String(e) }); }
+					if (!fn) return reply({ id, type: "response", command: type, success: false, error: `Unknown command: ${type}` });
+					const data = await fn(session!, cmd, reply);
+					if (type !== "prompt") reply({ id, type: "response", command: type, success: true, ...(data !== undefined && { data }) });
+				} catch (e) { reply({ id, type: "response", command: type, success: false, error: e instanceof Error ? e.message : String(e) }); }
+				finally { done(); }
 			});
 			return { header: manager.getHeader() };
 		},
@@ -177,6 +187,7 @@ export function createRpc() {
 			channel.signal.addEventListener("abort", () => { printers.delete(channel); withdraw(); }, { once: true });
 			channel.onMessage(cmd => {
 				if (cmd?.type === "run" && !job) {
+					if (refusal !== undefined) return channel.send({ end: true, error: refusal });
 					const done = deferred();
 					job = { channel, prompts: cmd.prompts, stopped: false, admitting: 0, ended: done.promise, end: done.resolve };
 					queue.waiting.push(job); void drain(cur, queue);
@@ -188,6 +199,19 @@ export function createRpc() {
 			return { header: manager.getHeader() };
 		},
 		clients: () => clients.size + printers.size,
-		close(): void { unsubscribe?.(); unsubscribe = undefined; if (session) forwardUI(session.sessionManager); session = undefined; clients.clear(); },
+		/** Whether a command is being handled, a `!` command runs, or a prompt or a print run is on its way into the Session. */
+		busy(manager: ExtensionContext["sessionManager"]): boolean {
+			const cur = agentSession(manager) as Patchable | undefined, l = cur && lane(cur);
+			return handling > 0 || Boolean(cur?.isBashRunning || cur?._isEmittingAgentSettled) || Boolean(l && (l.admitting || l.deferred || l.waiting.length || l.holder));
+		},
+		/**
+		 * Refuses commands with `reply` while it is set. A refusal still set once this tick ends is a hand-over: no command
+		 * runs any more, so clients that send again what got no answer are told.
+		 */
+		refuse(reply: string | undefined): void {
+			refusal = reply; handedOver = false;
+			if (reply !== undefined) setImmediate(() => { if (refusal === undefined || handedOver) return; handedOver = true; for (const c of resenders) c.send({ type: HANDOVER }); });
+		},
+		close(): void { unsubscribe?.(); unsubscribe = undefined; if (session) forwardUI(session.sessionManager); session = undefined; clients.clear(); resenders.clear(); },
 	};
 }

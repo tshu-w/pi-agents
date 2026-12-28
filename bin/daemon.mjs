@@ -10,7 +10,7 @@ import { createSessions } from '../src/daemon/sessions.mjs';
 import { hostStatus, settledHosts, startHost } from '../src/host/client.mjs';
 import { executableOnPath, nodeForLaunch, piLaunch } from '../src/pi.mjs';
 import { findRoot } from '../src/roots/discovery.mjs';
-import { acquireLock, pruneLocks, reserve } from '../src/roots/locks.mjs';
+import { acquireLock, isLocked, pruneLocks, reserve } from '../src/roots/locks.mjs';
 import { fault, parseJsonlBranch, prepareDirectory, statePaths } from '../src/roots/paths.mjs';
 import { listen, recoverSocket, request } from '../src/roots/transport.mjs';
 
@@ -91,8 +91,10 @@ const router = createRouter({
           }
           try { await hostStatus(socket); }
           catch (e) {
-            if (['ENOENT', 'ECONNREFUSED', 'ECONNRESET'].includes(e.code)) throw fault('HOST_START_FAILED', `Pi stopped before accepting messages. See ${paths.hostLog}`);
-            if (e.code !== 'ETIMEDOUT') throw e;
+            // Another host may have opened the Session meanwhile, as `pd --mode rpc` does once it switched to updated code.
+            if (['ENOENT', 'ECONNREFUSED', 'ECONNRESET'].includes(e.code)) {
+              if (!isLocked(paths.locks, root.sessionFile, id)) throw fault('HOST_START_FAILED', `Pi stopped before accepting messages. See ${paths.hostLog}`);
+            } else if (e.code !== 'ETIMEDOUT') throw e;
           }
           await delay(50, undefined, { signal: combined });
         }

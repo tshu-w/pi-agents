@@ -5,6 +5,7 @@
 ### Added
 
 - A Pi Roam plugin in `roam/` (`tshuw.agents`): the `agent` tool on Roam sessions, with `wait`, slots, and `disown` to other sessions.
+- A detached Session switches to updated code after Pi is upgraded or an extension it loaded changes commit or version: once idle for 5 minutes, even with `pd --mode rpc` connected, it exits; `pd --mode rpc` reopens it and sends again the commands refused meanwhile, and inputs from other Agents and the workbench reach it there. An attached terminal gets a notice instead. Each switch is logged in `host.log` ([HOSTS.md §6](docs/HOSTS.md#6-upgrades)).
 
 ### Changed
 
@@ -13,7 +14,7 @@
 - `send`'s `deliverAs` says when to use each delivery. An owned Agent takes the steers waiting for its next model call together, whatever the user's `steeringMode`, and a root Agent loaded again takes consecutive writes and steers kept for it from one sender as one message; each followUp still gets a turn of its own.
 - With `messageUser`, the Pi terminal hides a main Agent's regular text, keeping thinking, errors, and tool calls, and the workbench preview hides it during a running turn too.
 - The workbench, host, and daemon processes are named `pi-agents`, `pi-agents-host`, and `pi-agents-daemon` instead of `node`.
-- A root Agent woken by a message runs the Pi its sender runs.
+- A root Agent woken by a message runs the Pi its sender runs, or the Pi of a later Session when the sender's is out of date.
 - An input from an owned Agent's owner notes that the owner receives its final answer, so it is not sent twice.
 - Results that reach a running root Agent wait for its next turn boundary and arrive there together as one message, in order of arrival, instead of one model request each under `steeringMode: "one-at-a-time"`; the user's own messages and setting are untouched.
 - An owned Agent's input no longer ends while a command it awaits runs in the background (moved there past pi-exec's time limit), and an answer from a later run no input waits for reaches the owner instead of staying in the Agent's Session.
@@ -26,6 +27,7 @@
 ### Fixed
 
 - A host, the daemon, and a woken root Agent start with the Node on `PATH` when the Node of the process starting them no longer starts, as after an upgrade removed a library it links; while it starts, they keep it, so a copy of Node named after its program keeps its name.
+- A write to a Session that is exiting reports it offline instead of "Server is closing".
 - `pd` finds Pi when `pi` on PATH is a script that starts it, as with the official installer, Nix, or a user's own wrapper, at once when `PI_PACKAGE_DIR` names Pi's package; it remembers Pi's answer for a day, until that package is gone, or until a session of another Pi has started.
 
 ## [0.8.1] - 2026-12-16

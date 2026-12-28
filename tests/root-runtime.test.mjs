@@ -172,3 +172,69 @@ test("a send whose delivery is uncertain is sent again once with the same messag
 	assert.equal(ids.length, 2);
 	assert.equal(ids[0], ids[1]);
 });
+
+test("a root switching Pi refuses messages before keeping them, and counts one it is taking in as work", async (t) => {
+	const manager = pi.SessionManager.create(home, join(home, "sessions"));
+	const id = manager.getSessionId();
+	const mailboxFile = join(statePaths().state, "mailboxes", `${id}.json`);
+	const socket = statePaths().session(id);
+	const message = (name) => ({ id: name, sender: { id: "sender" }, recipient: id, body: name });
+	const received = [], entered = gate(), receiving = gate();
+	const { runtime } = await startRuntime(t, manager, async (delivered) => {
+		received.push(delivered.id);
+		entered.open();
+		await receiving.promise;
+	});
+	runtime.handOver.begin("switching");
+	await assert.rejects(request(socket, { action: "deliver", message: message("refused") }), { code: "SERVER_CLOSED", uncertainDelivery: false });
+	assert.equal(existsSync(mailboxFile), false);
+	assert.deepEqual(received, []);
+	runtime.handOver.end();
+	assert.equal(runtime.handOver.busy(), false);
+	const receipt = request(socket, { action: "deliver", message: message("refused") });
+	await entered.promise;
+	assert.equal(runtime.handOver.busy(), true);
+	receiving.open();
+	await receipt;
+	assert.equal(runtime.handOver.busy(), false);
+	assert.deepEqual(received, ["refused"]);
+});
+
+test("a sender delivers again through the daemon a message its recipient refused while switching Pi", async (t) => {
+	const { sendViaDaemon } = await import("../src/daemon/client.mjs");
+	const { fault } = await import("../src/roots/paths.mjs");
+	const target = "switching-recipient";
+	let calls = 0;
+	const server = await listen(statePaths().session(target), {
+		status: () => ({}),
+		accept: (message) => {
+			if (++calls < 3) throw fault("SERVER_CLOSED", "The Session is switching to updated code; the message was not taken", { uncertainDelivery: false });
+			return { accepted: true, messageId: message.id };
+		},
+	});
+	t.after(async () => {
+		await server.close();
+		process.kill((await request(statePaths().daemon, { action: "status" })).pid, "SIGTERM");
+	});
+	const result = await sendViaDaemon(statePaths(), { id: "again", sender: { id: "sender" }, recipient: target, body: "hello" }, { sessionDir: join(home, "sessions") });
+	assert.deepEqual([result.messageId, calls], ["again", 3]);
+});
+
+test("a server closing before it reads a request answers that it was not invoked, so that a sender may send it again", async () => {
+	const net = await import("node:net");
+	let accepted = 0;
+	const socketPath = statePaths().session("closing-recipient");
+	const server = await listen(socketPath, { status: () => ({}), accept: () => { accepted++; return {}; } });
+	const socket = net.connect(socketPath);
+	await new Promise((resolve) => socket.once("connect", resolve));
+	await delay(50);
+	let reply = "";
+	socket.on("data", (data) => { reply += data; });
+	const closed = new Promise((resolve) => socket.once("close", resolve));
+	// Sent, but not read before the server closes.
+	socket.write(`${JSON.stringify({ action: "deliver", message: { id: "late", sender: { id: "sender" }, recipient: "closing-recipient", body: "hello" } })}\n`);
+	await server.close();
+	await closed;
+	assert.deepEqual(JSON.parse(reply), { ok: false, error: { code: "SERVER_CLOSED", message: "Server is closing; request was not invoked", uncertainDelivery: false } });
+	assert.equal(accepted, 0);
+});

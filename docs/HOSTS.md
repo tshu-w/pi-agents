@@ -18,6 +18,7 @@ Files live in `${XDG_STATE_HOME:-~/.local/state}/pi/agents/`:
 - `host.log`, `daemon.log`: logs.
 - `main.json`: which Session is the main Agent of each entry name.
 - `mailboxes/`: each Session's messages not yet in it, and inputs it sent that have not ended.
+- `switches/`: each Session that exited to switch to updated code (§6), until it opens again.
 
 Sockets and Session locks go in `$XDG_RUNTIME_DIR/pi-agents/`. When `XDG_RUNTIME_DIR` is unset (the default on macOS), they go in `runtime/` under the state directory.
 
@@ -51,7 +52,7 @@ Non-interactive starts (`-p`, `--mode json`, `--mode rpc`, and piped stdin) run 
 - **Session switching**: `new_session`, `switch_session`, `fork`, and `clone` move only the calling client to the other Session.
 - **`-p` and `--mode json`**: wait until the Session is idle, then run their messages back to back. Their output covers their own turns, including input other clients add to them.
 - **Signals**: `SIGINT`, `SIGTERM`, or `SIGHUP` (from Ctrl+C, `kill`, or a closed terminal) causes `-p` and `--mode json` to withdraw unstarted prompts and stop their running turn, including input other clients added to it. `SIGKILL` leaves the turn running.
-- **RPC clients**: ending an RPC client leaves its turn running. If its Session stops, the client reopens it and in-flight requests fail.
+- **RPC clients**: ending an RPC client leaves its turn running. If its Session stops, the client reopens it and resends reads still waiting for an answer and commands refused during a switch to updated code (§6); other requests waiting for an answer fail.
 
 ## 4. Attach and detach
 
@@ -67,7 +68,7 @@ Pi keeps running. To reattach: pd attach <session>
 
 A host disables Pi's suspend.
 
-A detached Session exits after 10 minutes with no live work in its tree, no extension answering `session:busy` ([SPEC.md §9](SPEC.md#extension-events)) as busy, and no `pd --mode rpc` connected. A message to a Session that is not running starts it in a host, detached.
+A detached Session exits after 10 minutes with no live work in its tree, no extension answering `session:busy` ([SPEC.md §9](SPEC.md#extension-events)) as busy, and no `pd --mode rpc` connected; one out of date exits after 5 minutes instead, even with `pd --mode rpc` connected (§6). A message to a Session that is not running starts it in a host, detached.
 
 ## 5. Workbench
 
@@ -113,6 +114,17 @@ The input at the bottom:
 ## 6. Upgrades
 
 A host keeps running the version it started with until its Session exits. When the daemon sees a newer pi-agents version or its Node executable is removed, it restarts as soon as no message is being delivered, and Sessions reconnect to the new daemon.
+
+A Session is out of date once its Pi or the code of an extension it loaded has changed:
+
+- **Pi**: its package directory holds another version of Pi or none, or the latest Session to start ran another version from another directory.
+- **Extensions**, pi-agents among them: another commit checked out in an extension's git checkout, or, for an extension in a directory of a larger checkout, a commit that changes that directory; for an npm package, another version. Uncommitted changes do not count, nor do skills, prompt templates, or extensions in loose files outside git and npm.
+
+A detached Session that is out of date exits after 5 minutes with no turn or `!` command running, no pending input, no live work in its tree, no extension answering `session:busy` as busy, and no command or message on its way in. A connected `pd --mode rpc` no longer keeps it running; the client opens the Session again with the `pi` it found on `PATH` when it started, with the same Session file and ID. A command that reaches the Session as it exits is refused, and `pd --mode rpc` sends it again to the reopened Session; a `-p` or `--mode json` run that starts then fails with the refusal. An input from another Agent or the workbench is delivered to the reopened Session; a write reports the Session offline. A Session with a terminal attached does not switch: Pi shows a notice once for a new Pi and once for updated extensions, and the Session switches after the terminal detaches. A Session not yet saved to its file does not switch. A root Agent whose Pi is out of date starts the root Agents it wakes with the other Pi.
+
+Each switch adds a line to `host.log` once the Session has opened again and ended its first turn there, or stopped before one: why it switched, the time from finding it out of date to the exit, how many background commands the exit stopped, the time from the exit to opening again, and the prompt cache tokens that turn read and wrote, if it had one.
+
+A `pd --mode rpc` from an older pi-agents version reports a command refused during a switch as failed, with the refusal as its error.
 
 ## 7. Platform
 

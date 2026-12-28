@@ -1,10 +1,10 @@
-import { buildSessionContext, getPackageDir, hasTrustRequiringProjectResources, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { buildSessionContext, getPackageDir, hasTrustRequiringProjectResources, VERSION, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { deliveredIds, MESSAGE_TYPE, modelLabel, trackTreeWork, treeMetadata } from "../agents/registry.ts";
 import { sendViaDaemon } from "../daemon/client.mjs";
-import { executableOnPath, notePiPackage, packageOf, runningCli } from "../pi.mjs";
+import { executableOnPath, nextPi, notePiPackage, packageOf, piVersion, runningCli } from "../pi.mjs";
 import { rootSnapshot } from "./discovery.mjs";
 import { readMailbox, updateMailbox } from "./mailbox.ts";
 import { fault, prepareDirectory, sessionDir as resolveSessionDir, statePaths } from "./paths.mjs";
@@ -30,17 +30,21 @@ const SEND_ERRORS: Record<string, (l: string, m: string) => string> = {
 	UNAVAILABLE: (l, m) => `${l} cannot take messages: ${m}.`,
 	SESSION_OCCUPIED: l => `${l} is open in another Pi and cannot take messages.`,
 	UNKNOWN_AGENT: l => `No saved Session of ${l} was found.`,
+	SERVER_CLOSED: l => `${l} is offline, and a write does not start it. Send an input instead.`,
 	ETIMEDOUT: l => `${l} did not accept the message in time. Try again later.`,
 };
 
 export function createRootRuntime(pi: ExtensionAPI, hooks: RootHooks) {
 	const paths = statePaths(), sessionDir = resolveSessionDir(), rpc = createRpc();
 	let active: ExtensionContext | undefined, server: Awaited<ReturnType<typeof listen>> | undefined;
-	let ready = false, seen = new Set<string>(), redelivered: Promise<void> = Promise.resolve();
+	let ready = false, seen = new Set<string>(), redelivered: Promise<void> = Promise.resolve(), handingOver = false, taking = 0;
 	// Taken at start: if an update removes it later, the daemon sees it gone and finds pi on PATH.
-	const ownCli = runningCli();
+	const ownCli = runningCli(), remember = join(paths.state, "pi");
 	// pd asks a script that starts Pi again once a session of another Pi has started.
-	if (ownCli) notePiPackage(join(paths.state, "pi"), packageOf(ownCli));
+	if (ownCli) notePiPackage(remember, packageOf(ownCli));
+	// This Pi's directory, while it holds this Pi.
+	const piDir = (() => { try { const dir = realpathSync(getPackageDir()); return piVersion(dir) === VERSION ? dir : undefined; } catch { return undefined; } })();
+	const next = () => nextPi(remember, piDir, VERSION) as { dir?: string; version?: string } | undefined;
 
 	function availabilityError(): string | undefined {
 		const ctx = active!;
@@ -82,7 +86,14 @@ export function createRootRuntime(pi: ExtensionAPI, hooks: RootHooks) {
 		});
 	}
 
-	async function accept(msg: RootMessage, { signal }: { signal: AbortSignal }) {
+	async function accept(msg: RootMessage, options: { signal: AbortSignal }) {
+		// Refused before it is kept, so that its sender delivers it again, to the Session reopened on the updated code.
+		if (handingOver) throw fault("SERVER_CLOSED", "The Session is switching to updated code; the message was not taken", { uncertainDelivery: false });
+		taking++;
+		try { return await take(msg, options); } finally { taking--; }
+	}
+
+	async function take(msg: RootMessage, { signal }: { signal: AbortSignal }) {
 		if (!ready || !active) throw fault("NOT_READY", "The recipient is not ready.");
 		if (msg.recipient !== active.sessionManager.getSessionId()) throw new Error("Message recipient does not match this Agent.");
 		const err = availabilityError();
@@ -157,10 +168,12 @@ export function createRootRuntime(pi: ExtensionAPI, hooks: RootHooks) {
 				}
 				const ext = pi.getAllTools().find(t => t.name === "agent")!.sourceInfo.path;
 				const env = Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => e[1] !== undefined));
-				// A woken root runs this Pi; the daemon finds pi on PATH if it is gone by then. The package the extension
-				// imports may be its own dependency, so the CLI this process runs comes first.
-				const dir = getPackageDir(), bundled = join(dir, "dist/bundle/cli.js");
-				const cli = ownCli ?? (existsSync(bundled) ? bundled : join(dir, "dist/cli.js"));
+				// A woken root runs this Pi, or the one a later session ran once this one is out of date, so that it does not
+				// note this Pi again; the daemon finds pi on PATH if it is gone by then. The package the extension imports may be
+				// its own dependency, so the CLI this process runs comes first.
+				const cliIn = (dir: string) => { const bundled = join(dir, "dist/bundle/cli.js"); return existsSync(bundled) ? bundled : join(dir, "dist/cli.js"); };
+				const other = next()?.dir;
+				const cli = other && other !== piDir ? cliIn(other) : ownCli ?? cliIn(getPackageDir());
 				const launch = { command: executableOnPath("node", process.execPath, env), args: [cli, "-e", ext], env };
 				return sendViaDaemon(paths, message, { sessionDir, launch, signal });
 			};
@@ -186,14 +199,21 @@ export function createRootRuntime(pi: ExtensionAPI, hooks: RootHooks) {
 			await rpc.prepare();
 			server = await listen(socket, {
 				status: current, accept,
-				stream: (input: { role: string }, channel: Parameters<typeof rpc.open>[1]) => {
+				stream: (input: { role: string; resend?: boolean }, channel: Parameters<typeof rpc.open>[1]) => {
 					if (input.role !== "rpc" && input.role !== "print") throw new Error("Unsupported stream role.");
 					if (!ready || !active) throw fault("NOT_READY", "The Session is not ready for RPC clients.");
-					return input.role === "rpc" ? rpc.open(active.sessionManager, channel) : rpc.print(active.sessionManager, channel);
+					return input.role === "rpc" ? rpc.open(active.sessionManager, channel, input.resend === true) : rpc.print(active.sessionManager, channel);
 				},
 			});
 		},
 		rpcClients: () => rpc.clients(),
+		/** Handing the Session over to another Pi: it refuses commands and messages while it exits, to reach it reopened there. */
+		handOver: {
+			next,
+			busy: () => taking > 0 || (active !== undefined && rpc.busy(active.sessionManager)),
+			begin(reply: string) { handingOver = true; rpc.refuse(reply); },
+			end() { handingOver = false; rpc.refuse(undefined); },
+		},
 		async stop(): Promise<void> {
 			settle(); ready = false; rpc.close();
 			await server?.close(); server = undefined; active = undefined;

@@ -31,7 +31,7 @@ function validate(v) {
   if (v.action === 'status') return { action: 'status' };
   if (v.action === 'stream') {
     if (!['session', 'workbench', 'rpc', 'print'].includes(v.role)) throw fault('INVALID_REQUEST', 'stream role must be session, workbench, rpc or print');
-    return { action: 'stream', role: v.role };
+    return { action: 'stream', role: v.role, ...(v.resend === true && { resend: true }) };
   }
   const m = v.message, l = v.launch;
   if (v.action !== 'deliver' || !isObj(m) || !isText(m.id)
@@ -118,7 +118,7 @@ export async function listen(socketPath, { status, accept, stream, serialize = t
   socketPath = resolve(socketPath); checkPath(socketPath);
   if (safeDir(dirname(socketPath), true).mode & 0o077) throw fault('UNSAFE_PATH', 'Socket parent must be private to the current user');
   try { lstatSync(socketPath); throw fault('EADDRINUSE', 'Socket path already exists'); } catch (e) { if (e.code !== 'ENOENT') throw e; }
-  const clients = new Map(), streams = new Set(), queued = new Map();
+  const clients = new Map(), streams = new Set(), queued = new Map(), asked = new WeakSet();
   const closedError = fault('SERVER_CLOSED', 'Server is closing; request was not invoked', { uncertainDelivery: false });
   let queue = Promise.resolve(), pending = 0, closing, lastActivity = Date.now();
 
@@ -139,6 +139,8 @@ export async function listen(socketPath, { status, accept, stream, serialize = t
       onError: err => { clearTimeout(timer); respond(err); },
       onLine: value => {
         clearTimeout(timer);
+        if (closing) return;
+        asked.add(socket);
         let input; try { input = validate(value); } catch (f) { return respond(f); }
         if (input.action === 'stream') {
           if (!stream) return respond(fault('INVALID_REQUEST', 'Streams are not supported here'));
@@ -174,7 +176,14 @@ export async function listen(socketPath, { status, accept, stream, serialize = t
     close() {
       return closing ??= Promise.resolve().then(() => new Promise((res, rej) => {
         for (const [s, reject] of queued) { reject(closedError); if (!s.destroyed && !s.writableEnded) s.end(errorFrame(closedError)); s.destroySoon(); }
-        for (const [s, c] of clients) { c.abort(); if (!queued.has(s)) s.destroy(); }
+        // A request not read yet was not invoked either.
+        for (const [s, c] of clients) {
+          c.abort();
+          if (queued.has(s)) continue;
+          // A stream gets what was sent to it first, for a while.
+          if (streams.has(s)) { s.destroySoon(); setTimeout(() => s.destroy(), 1000).unref(); }
+          else if (asked.has(s)) s.destroy(); else { s.end(errorFrame(closedError)); s.destroySoon(); }
+        }
         queued.clear(); rmSync(socketPath, { force: true }); server.close(e => e ? rej(e) : res());
       }));
     },

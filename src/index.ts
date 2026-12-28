@@ -75,7 +75,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		receivedIds: receivedMessageIds,
 	});
 	lockExtension(pi, { start: (c: ExtensionContext) => roots.start(c), stop: () => roots.stop(), runner: ExtensionRunner });
-	const host = hostExtension(pi, { treeIdle: idle, rpcClients: () => roots.rpcClients() });
+	const host = hostExtension(pi, { treeIdle: idle, rpcClients: () => roots.rpcClients(), handOver: roots.handOver });
 	installRpcPatches(AgentSession, ExtensionRunner);
 	createReporter(pi, { treeIdle: idle, liveWork: () => node ? liveWork(node) : 0, browsing: () => browsing, host });
 	pi.events.on("session:busy", q => { if (!queryingBusy && node && !treeIdle(node.rootId)) (q as { busy: boolean }).busy = true; });
