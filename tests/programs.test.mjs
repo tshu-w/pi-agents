@@ -515,7 +515,7 @@ test("program, agent(), and send() name the parameters a call lacks or does not 
 		"`thinkingLevel` must be one of off, minimal, low, medium, high, xhigh, or max for agent().",
 		"`message` must be a non-empty string for send().",
 		'`deliverAs` must be "followUp", "steer", or "write" for send().',
-		"`schema` is only valid for followUp.",
+		"`schema` is only valid when `deliverAs` is \"followUp\".",
 		"`schema` must be a JSON Schema object or boolean for send().",
 		"`timeout` must be a positive number of seconds for send().",
 	]);
@@ -535,7 +535,7 @@ test("a send() timeout aborts only that input, whether running or queued, and th
 	const value = JSON.parse(result.slice(result.indexOf("Output:\n") + 8));
 	assert.match(value.errors[0], /^Agent b \(\S+\) timed out after 0\.2 seconds\.$/);
 	assert.match(value.errors[1], /^Agent a \(\S+\) timed out after 0\.5 seconds\.$/);
-	assert.equal(value.errors[2], "`timeout` is only valid for followUp.");
+	assert.equal(value.errors[2], "`timeout` is only valid when `deliverAs` is \"followUp\".");
 	assert.deepEqual(value.answers, ["answer:again", "answer:again"]);
 	await root.close();
 });

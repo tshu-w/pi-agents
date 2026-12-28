@@ -113,11 +113,11 @@ export function programScope(
 					if (typeof message !== "string" || !message.trim()) throw new Error("`message` must be a non-empty string for send().");
 					if (!["followUp", "steer", "write"].includes(delivery)) throw new Error('`deliverAs` must be "followUp", "steer", or "write" for send().');
 					if (schema !== undefined) {
-						if (delivery !== "followUp") throw new Error("`schema` is only valid for followUp.");
+						if (delivery !== "followUp") throw new Error("`schema` is only valid when `deliverAs` is \"followUp\".");
 						if (typeof schema !== "boolean" && (typeof schema !== "object" || schema === null || Array.isArray(schema))) throw new Error("`schema` must be a JSON Schema object or boolean for send().");
 					}
 					if (timeout !== undefined) {
-						if (delivery !== "followUp") throw new Error("`timeout` is only valid for followUp.");
+						if (delivery !== "followUp") throw new Error("`timeout` is only valid when `deliverAs` is \"followUp\".");
 						if (typeof timeout !== "number" || !(timeout > 0) || !Number.isFinite(timeout)) throw new Error("`timeout` must be a positive number of seconds for send().");
 					}
 					const agent = agents.ownedTarget(aid).record, ids = visibleIds(aid, false);
