@@ -1,5 +1,5 @@
-import { getPackageDir, VERSION, type AgentEndEvent, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { appendFileSync, existsSync, readFileSync, rmSync } from "node:fs";
+import { VERSION, type AgentEndEvent, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { appendFileSync, existsSync, rmSync } from "node:fs";
 import net from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,18 +20,13 @@ type Change = { name: string; from: string; to: string };
 const SWITCH_IDLE_MS = 5 * 60_000;
 const REPLY = "The Session is restarting on updated code; send it again.";
 const names = (list: string[]) => list.length < 3 ? list.join(" and ") : `${list.slice(0, -1).join(", ")}, and ${list.at(-1)}`;
-// Pi itself warns in these words once it finds its install changed (from Pi 1.12, with `detectInstallChange`).
-const piWords = (() => { try { return readFileSync(join(getPackageDir(), "dist/config.js"), "utf8").includes("export function detectInstallChange"); } catch { return false; } })();
-function piNotice(version: string | undefined, id: string): string {
-	const cause = piWords
-		? version ? `Pi was updated to ${version} while this session was running (${VERSION})` : "The Pi installation this session runs from was removed or replaced"
-		: version ? `Pi ${version} is installed; this session runs ${VERSION}` : `The Pi this session runs (${VERSION}) was removed or replaced`;
-	return `${cause}. Quit and reopen it with \`pd attach ${id}\` to switch.`;
-}
+// In the words of Pi's own warning once it finds its install changed (`maybeShowInstallChangeWarning`, from Pi 1.12).
+const piNotice = (version: string | undefined, id: string) =>
+	`${version ? `Pi was updated to ${version} while this session was running (${VERSION})` : "The Pi installation this session runs from was removed or replaced"}. Restart with \`pd attach ${id}\` to continue this session.`;
 const codeNotice = (changes: Change[], id: string) => {
 	const list = [...new Set(changes.map(c => c.name))];
 	const many = list.length > 1;
-	return `${names(list)} ${many ? "were" : "was"} updated while this session was running. Quit and reopen it with \`pd attach ${id}\` to load the ${many ? "updates" : "update"}.`;
+	return `${names(list)} ${many ? "were" : "was"} updated while this session was running. Restart with \`pd attach ${id}\` to load the ${many ? "updates" : "update"}.`;
 };
 
 export function hostExtension(pi: ExtensionAPI, { treeIdle, rpcClients, handOver }: { treeIdle: () => boolean; rpcClients: () => number; handOver: HandOver }): Host | undefined {

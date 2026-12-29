@@ -25,11 +25,7 @@ registerHooks({
 
 const IDLE = 5 * 60_000;
 const REPLY = "The Session is restarting on updated code; send it again.";
-// The words of Pi's own warning, from the Pi that has them.
-const piWords = readFileSync(join(PI_PACKAGE, "dist/config.js"), "utf8").includes("export function detectInstallChange");
-const piNotice = (version, id) => `${piWords
-	? version ? `Pi was updated to ${version} while this session was running (${pi.VERSION})` : "The Pi installation this session runs from was removed or replaced"
-	: version ? `Pi ${version} is installed; this session runs ${pi.VERSION}` : `The Pi this session runs (${pi.VERSION}) was removed or replaced`}. Quit and reopen it with \`pd attach ${id}\` to switch.`;
+const piNotice = (version, id) => `${version ? `Pi was updated to ${version} while this session was running (${pi.VERSION})` : "The Pi installation this session runs from was removed or replaced"}. Restart with \`pd attach ${id}\` to continue this session.`;
 
 const fakePi = (name, version) => {
 	const dir = join(home, name);
@@ -287,7 +283,7 @@ test("an attached terminal gets one notice for extensions with new commits, nami
 	assert.deepEqual(state.notices, []);
 	for (const commit of plugins) commit();
 	tick(1000);
-	assert.deepEqual(state.notices, [[`alpha and beta were updated while this session was running. Quit and reopen it with \`pd attach s${instances}\` to load the updates.`, "warning"]]);
+	assert.deepEqual(state.notices, [[`alpha and beta were updated while this session was running. Restart with \`pd attach s${instances}\` to load the updates.`, "warning"]]);
 	tick(IDLE * 2);
 	assert.deepEqual([state.notices.length, state.shutdowns], [1, 0]);
 	await setAttached(false);
