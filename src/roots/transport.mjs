@@ -86,7 +86,8 @@ function readJsonLines(socket, { limit = MAX_BYTES, single = false, onLine, onEr
     if (start < chunk.length) { pending.push(chunk.subarray(start)); size += chunk.length - start; }
     if (size > limit) fail(fault('FRAME_TOO_LARGE', 'Line exceeds limit'));
   });
-  if (single) socket.on('end', () => fail(fault('INVALID_FRAME', 'Connection ended before a complete JSONL frame')));
+  // A peer that ends before a whole answer, as one killed while it exits, closed the connection; a bad frame is reported as one.
+  if (single) socket.on('end', () => fail(fault('CONNECTION_CLOSED', 'Connection ended before a complete JSONL frame')));
 }
 
 const errorFrame = e => encode({ ok: false, error: { code: typeof e?.code === 'string' ? e.code : 'HANDLER_ERROR', message: typeof e?.message === 'string' ? e.message.slice(0, 4096) : 'Handler failed', ...(typeof e?.uncertainDelivery === 'boolean' && { uncertainDelivery: e.uncertainDelivery }) } });

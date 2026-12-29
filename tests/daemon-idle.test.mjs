@@ -342,3 +342,14 @@ test('stream readLines rejects a complete line exceeding 1 MiB', async t => {
   await once(socket, 'close');
   assert.deepEqual(received, []);
 });
+
+test('a server that closes before it answers, as one killed while it exits, is a closed connection, which callers retry', async t => {
+  const dir = await mkdtemp('/tmp/pa-eof-');
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, 's.sock');
+  const server = net.createServer(socket => socket.end());
+  await new Promise(res => server.listen(path, res));
+  await chmod(path, 0o600);
+  t.after(() => server.close());
+  await assert.rejects(request(path, { action: 'status' }, { timeoutMs: 2000 }), { code: 'CONNECTION_CLOSED' });
+});
