@@ -210,7 +210,7 @@ test("an attached terminal gets one notice and keeps its Session, which switches
 	assert.deepEqual(other.state.notices, [[piNotice(undefined, `s${instances}`), "warning"]]);
 });
 
-test("a switch logs why, how long the Session took to exit and to reopen, the commands its exit interrupted, and its first turn's cache use", async (t) => {
+test("a switch logs, once the Session opens again, why it switched, how long it took, and the background commands its exit stopped", async (t) => {
 	const tick = clock(t);
 	const log = () => existsSync(paths.hostLog) ? readFileSync(paths.hostLog, "utf8") : "";
 	const record = join(paths.state, "switches", "logged.json");
@@ -230,17 +230,13 @@ test("a switch logs why, how long the Session took to exit and to reopen, the co
 	tick(2000);
 	const second = await hosted(t, { id: "logged" });
 	assert.equal(existsSync(record), false);
-	assert.equal(log(), "");
-	const usage = (cacheRead, cacheWrite) => ({ role: "assistant", usage: { input: 1, output: 1, cacheRead, cacheWrite } });
-	second.endTurn([{ role: "user" }, usage(100, 5), usage(200, 0)]);
-	second.endTurn([usage(1, 1)]);
-	assert.equal(log(), `[pi-agents] switch reason="pi ${pi.VERSION}→9.9.9" stale_to_exit_ms=${IDLE} interrupted_commands=2 exit_to_reopen_ms=2000 first_turn_cache_read=300 first_turn_cache_write=5\n`);
-	// One that stops before a turn logs without the cache.
+	assert.equal(log(), `[pi-agents] Session logged switched to updated code (pi ${pi.VERSION}→9.9.9) in 2.0s; stopped 2 background commands.\n`);
+	// One whose exit stopped none says nothing of them.
 	second.state.next = {};
 	tick(IDLE + 1000);
 	second.stop();
 	(await hosted(t, { id: "logged" })).stop();
-	assert.equal(log().split("\n")[1], `[pi-agents] switch reason="pi ${pi.VERSION}→?" stale_to_exit_ms=${IDLE} interrupted_commands=0 exit_to_reopen_ms=0`);
+	assert.equal(log().split("\n")[1], `[pi-agents] Session logged switched to updated code (pi ${pi.VERSION}→?) in 0.0s.`);
 	// A Session that did not switch logs nothing.
 	const plain = await hosted(t, { id: "plain" });
 	plain.stop();
@@ -262,7 +258,7 @@ test("a Session whose Node is gone, as after an upgrade, is out of date, and the
 	stop();
 	process.execPath = execPath;
 	(await hosted(t, { id: "node-gone" })).stop();
-	assert.match(log(), new RegExp(`reason="node ${gone} gone" `));
+	assert.match(log(), new RegExp(`\\(node ${gone} gone\\) in `));
 });
 
 test("an attached terminal gets one notice for extensions with new commits, naming them, and the Session switches once detached", async (t) => {

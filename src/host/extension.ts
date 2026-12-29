@@ -1,4 +1,4 @@
-import { VERSION, type AgentEndEvent, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { VERSION, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { appendFileSync, existsSync, rmSync } from "node:fs";
 import net from "node:net";
 import { join } from "node:path";
@@ -34,29 +34,23 @@ export function hostExtension(pi: ExtensionAPI, { treeIdle, rpcClients, handOver
 	const listeners: Array<() => void> = [], paths = statePaths();
 	const switchFile = (id: string) => join(paths.state, "switches", `${id}.json`);
 	let ctx: ExtensionContext | undefined, attached = process.env.PI_AGENTS_HOST_ATTACHED !== "0", idleSince: number | undefined;
-	let staleSince: number | undefined, turnEnded = 0, piNoticed = false, codeNoticed = false, switching: { staleSince: number; reason: string } | undefined;
-	// A switch that reopened this Session, logged once its first turn ends, or as it stops before one.
-	let reopened: { reason: string; staleMs: number; interrupted: number; reopenMs: number } | undefined;
+	let turnEnded = 0, piNoticed = false, codeNoticed = false, switching: { reason: string } | undefined;
 	let socket: net.Socket | undefined, timer: ReturnType<typeof setInterval> | undefined;
 	const send = (msg: object) => { socket?.write(frame(FRAME.control, msg as never)); };
 	const report = () => ctx && send({ type: "session", session: { id: ctx.sessionManager.getSessionId(), name: pi.getSessionName(), file: ctx.sessionManager.getSessionFile(), cwd: ctx.cwd } });
 	const resume = () => process.kill(process.pid, "SIGCONT");
-	const record = (id: string, staleMs: number, interrupted: number) => {
-		try { atomicWriteSync(switchFile(id), JSON.stringify({ reason: switching!.reason, staleMs, interrupted, exitedAt: Date.now() })); } catch {}
+	const record = (id: string, interrupted: number) => {
+		try { atomicWriteSync(switchFile(id), JSON.stringify({ reason: switching!.reason, interrupted, exitedAt: Date.now() })); } catch {}
 	};
 	const busyQuery = () => { const query = { busy: false, awaitedJobs: [] as string[] }; pi.events.emit("session:busy", query); return query; };
 	// Out of date, a Session no longer waits for its RPC clients, which reopen it on the updated code, but for any command
 	// or message still on its way in.
 	const blocked = (current: ExtensionContext, stale: boolean) => !current.isIdle() || current.hasPendingMessages() || !treeIdle()
 		|| (stale ? handOver.busy() : rpcClients() > 0) || busyQuery().busy;
-	const log = (cache?: { read: number; write: number }) => {
-		if (!reopened) return;
-		const r = reopened;
-		reopened = undefined;
-		try {
-			appendFileSync(paths.hostLog, `[pi-agents] switch reason="${r.reason}" stale_to_exit_ms=${r.staleMs} interrupted_commands=${r.interrupted} exit_to_reopen_ms=${r.reopenMs}`
-				+ `${cache ? ` first_turn_cache_read=${cache.read} first_turn_cache_write=${cache.write}` : ""}\n`);
-		} catch {}
+	// Once the Session opens again after a switch.
+	const log = (id: string, reason: string, reopenMs: number, stopped: number) => {
+		const commands = stopped ? `; stopped ${stopped} background command${stopped === 1 ? "" : "s"}` : "";
+		try { appendFileSync(paths.hostLog, `[pi-agents] Session ${id} switched to updated code (${reason}) in ${(Math.max(0, reopenMs) / 1000).toFixed(1)}s${commands}.\n`); } catch {}
 	};
 	const host: Host = {
 		socket: hostSocket,
@@ -90,7 +84,6 @@ export function hostExtension(pi: ExtensionAPI, { treeIdle, rpcClients, handOver
 				// Its Node removed, as by an upgrade, Pi may fail to load code it has not loaded yet.
 				const changes: Change[] = saved ? codeChanges() : [], nodeGone = saved && !existsSync(process.execPath);
 				const stale = next !== undefined || changes.length > 0 || nodeGone;
-				if (!stale) staleSince = undefined; else staleSince ??= Date.now();
 				if (attached && next && !piNoticed) { piNoticed = true; ctx.ui.notify(piNotice(next.version, ctx.sessionManager.getSessionId()), "warning"); }
 				if (attached && changes.length && !codeNoticed) { codeNoticed = true; ctx.ui.notify(codeNotice(changes, ctx.sessionManager.getSessionId()), "warning"); }
 				if (attached || blocked(ctx, stale)) { idleSince = undefined; return; }
@@ -102,9 +95,9 @@ export function hostExtension(pi: ExtensionAPI, { treeIdle, rpcClients, handOver
 					handOver.begin(REPLY);
 					if (blocked(ctx, true)) { handOver.end(); idleSince = undefined; return; }
 					const reason = [...(next ? [`pi ${VERSION}→${next.version ?? "?"}`] : []), ...changes.map(c => `plugin ${c.name} ${c.from}→${c.to}`), ...(nodeGone ? [`node ${process.execPath} gone`] : [])].join(", ");
-					switching = { staleSince: staleSince!, reason };
+					switching = { reason };
 					// Kept also if the process is killed below; the exit completes it.
-					record(ctx.sessionManager.getSessionId(), Date.now() - switching.staleSince, 0);
+					record(ctx.sessionManager.getSessionId(), 0);
 					// As pi-agents' own cleanup does from its start, in case another extension's before it never ends.
 					setTimeout(() => { console.error("[pi-agents] Cleanup did not finish within 30s; killing the process."); process.kill(process.pid, "SIGKILL"); }, 30_000).unref();
 				}
@@ -116,28 +109,21 @@ export function hostExtension(pi: ExtensionAPI, { treeIdle, rpcClients, handOver
 			const file = switchFile(current.sessionManager.getSessionId()), last = readJsonSync(file, undefined, true);
 			if (last) {
 				rmSync(file, { force: true });
-				reopened = { reason: last.reason, staleMs: last.staleMs, interrupted: last.interrupted, reopenMs: Date.now() - last.exitedAt };
+				log(current.sessionManager.getSessionId(), last.reason, Date.now() - last.exitedAt, last.interrupted);
 			}
 		} catch {}
 		report();
 	});
-	pi.on("agent_end", (event: AgentEndEvent) => {
-		turnEnded = Date.now();
-		if (!reopened) return;
-		const cache = { read: 0, write: 0 };
-		for (const m of event.messages) if (m.role === "assistant") { cache.read += m.usage?.cacheRead ?? 0; cache.write += m.usage?.cacheWrite ?? 0; }
-		log(cache);
-	});
+	pi.on("agent_end", () => { turnEnded = Date.now(); });
 	pi.on("session_info_changed", report);
 	pi.on("session_shutdown", () => {
-		log();
 		if (switching && ctx) {
 			// Background commands still running, as extensions answer `session:busy`: one at least while busy, else the
 			// awaited ones they list.
 			const query = busyQuery();
-			record(ctx.sessionManager.getSessionId(), Date.now() - switching.staleSince, query.busy ? Math.max(1, query.awaitedJobs.length) : 0);
+			record(ctx.sessionManager.getSessionId(), query.busy ? Math.max(1, query.awaitedJobs.length) : 0);
 		}
-		ctx = idleSince = staleSince = switching = undefined;
+		ctx = idleSince = switching = undefined;
 		clearInterval(timer); timer = undefined;
 		process.off("SIGTSTP", resume);
 		socket?.destroy(); socket = undefined;

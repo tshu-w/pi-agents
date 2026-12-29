@@ -737,8 +737,8 @@ function startNextPi(t) {
 	writeFileSync(seen, JSON.stringify({ dir: nextPiDir, id: randomUUID() }));
 	t.after(() => writeFileSync(seen, saved));
 }
-// Each Pi's clock runs fast from its own start, so the time from one to the other can come out negative.
-const SWITCH_LINE = /^\[pi-agents\] switch reason="[^"]+" stale_to_exit_ms=\d+ interrupted_commands=0 exit_to_reopen_ms=-?\d+ first_turn_cache_read=\d+ first_turn_cache_write=\d+$/gm;
+// Each Pi's clock runs fast from its own start, so the time from one to the other can come out negative, logged as 0.0s.
+const SWITCH_LINE = /^\[pi-agents\] Session \S+ switched to updated code \([^)]+\) in \d+\.\ds\.$/gm;
 const switchLines = () => readFileSync(paths.hostLog, "utf8").match(SWITCH_LINE)?.length ?? 0;
 
 test("an RPC client's idle Session out of date switches to a new host once a background command ends, keeping its Session", async (t) => {
@@ -763,7 +763,7 @@ test("an RPC client's idle Session out of date switches to a new host once a bac
 	// Its first turn there ends the line.
 	await client.call({ type: "prompt", message: "two" });
 	await until(() => switchLines() === logged + 1, "the switch logged");
-	assert.match(readFileSync(paths.hostLog, "utf8"), /reason="pi \S+→0\.0\.1-next"/);
+	assert.match(readFileSync(paths.hostLog, "utf8"), /switched to updated code \(pi \S+→0\.0\.1-next\)/);
 	assert.equal(await client.end(), 0);
 	await stopHosts([next]);
 });
@@ -794,7 +794,7 @@ test("an RPC client's idle Session switches to a new host once an extension it l
 	const next = await until(async () => (await listHosts(paths)).find((entry) => entry.session?.id === sessionId && entry.pid !== host.pid), "the new host");
 	await client.call({ type: "prompt", message: "two" });
 	await until(() => switchLines() === logged + 1, "the switch logged");
-	assert.match(readFileSync(paths.hostLog, "utf8"), /reason="plugin switch-plugin [0-9a-f]{7}→[0-9a-f]{7}"/);
+	assert.match(readFileSync(paths.hostLog, "utf8"), /switched to updated code \(plugin switch-plugin [0-9a-f]{7}→[0-9a-f]{7}\)/);
 	assert.equal(await client.end(), 0);
 	await stopHosts([next]);
 });
