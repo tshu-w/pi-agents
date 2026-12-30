@@ -5,7 +5,7 @@
 ### Added
 
 - A Pi Roam plugin in `roam/` (`tshuw.agents`): the `agent` tool on Roam sessions, with `wait`, slots, and `disown` to other sessions.
-- A detached Session switches to updated code after Pi is upgraded, its Node executable is removed, or an extension it loaded changes commit or version: once idle for 5 minutes, even with `pd --mode rpc` connected, it exits; `pd --mode rpc` reopens it and sends again the commands refused meanwhile, and inputs from other Agents and the workbench reach it there. An attached terminal gets a notice instead. Each switch is logged in `host.log` ([HOSTS.md §6](docs/HOSTS.md#6-upgrades)).
+- A detached Session switches to updated code after Pi is upgraded, its Node executable is removed, or an extension it loaded changes commit or version: once idle for 5 minutes, even with `pd --mode rpc` connected, it exits; `pd --mode rpc` reopens it and sends again the commands refused meanwhile, and inputs from other Agents and the workbench reach it there. An attached terminal gets a notice instead, which says to run `/quit`, then `pd attach <id>`. Each switch is logged in `host.log` ([HOSTS.md §6](docs/HOSTS.md#6-upgrades)).
 
 ### Changed
 

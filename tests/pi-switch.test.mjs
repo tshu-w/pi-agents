@@ -25,7 +25,7 @@ registerHooks({
 
 const IDLE = 5 * 60_000;
 const REPLY = "The Session is restarting on updated code; send it again.";
-const piNotice = (version, id) => `${version ? `Pi was updated to ${version} while this session was running (${pi.VERSION})` : "The Pi installation this session runs from was removed or replaced"}. Restart with \`pd attach ${id}\` to continue this session.`;
+const piNotice = (version, id) => `${version ? `Pi was updated to ${version} while this session was running (${pi.VERSION})` : "The Pi installation this session runs from was removed or replaced"}. Run /quit, then \`pd attach ${id}\` to continue this session.`;
 
 const fakePi = (name, version) => {
 	const dir = join(home, name);
@@ -279,7 +279,7 @@ test("an attached terminal gets one notice for extensions with new commits, nami
 	assert.deepEqual(state.notices, []);
 	for (const commit of plugins) commit();
 	tick(1000);
-	assert.deepEqual(state.notices, [[`alpha and beta were updated while this session was running. Restart with \`pd attach s${instances}\` to load the updates.`, "warning"]]);
+	assert.deepEqual(state.notices, [[`alpha and beta were updated while this session was running. Run /quit, then \`pd attach s${instances}\` to load the updates.`, "info"]]);
 	tick(IDLE * 2);
 	assert.deepEqual([state.notices.length, state.shutdowns], [1, 0]);
 	await setAttached(false);

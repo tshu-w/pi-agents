@@ -3,7 +3,10 @@ import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 
 const read = file => { try { return readFileSync(file, 'utf8').trim(); } catch {} };
-const version = dir => { try { const v = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')).version; return typeof v === 'string' ? v : undefined; } catch {} };
+const field = (dir, key) => { try { const v = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))[key]; return typeof v === 'string' ? v : undefined; } catch {} };
+const version = dir => field(dir, 'version');
+// A source goes by its package's name, else its directory's: a checkout's directory may be named for its use, as a worktree.
+const nameOf = dir => field(dir, 'name') ?? basename(dir);
 
 /**
  * Where the extension in `file` comes from: a git checkout (`root`), a directory of a larger checkout (`subdir` of
@@ -19,14 +22,11 @@ export function codeSource(file) {
     }
     if (existsSync(join(dir, '.git'))) {
       const subdir = relative(dir, pkg ?? dirname(path)).split(sep).join('/');
-      return subdir ? { kind: 'subdir', root: dir, subdir, name: basename(pkg ?? dirname(path)) } : { kind: 'git', root: dir, name: basename(dir) };
+      return subdir ? { kind: 'subdir', root: dir, subdir, name: nameOf(pkg ?? dirname(path)) } : { kind: 'git', root: dir, name: nameOf(dir) };
     }
     if (dirname(dir) === dir) break;
   }
-  if (pkg && version(pkg)) {
-    let name; try { name = JSON.parse(readFileSync(join(pkg, 'package.json'), 'utf8')).name; } catch {}
-    return { kind: 'npm', root: pkg, name: typeof name === 'string' ? name : basename(pkg) };
-  }
+  if (pkg && version(pkg)) return { kind: 'npm', root: pkg, name: nameOf(pkg) };
 }
 
 /** The commit checked out in the git checkout `root`, read from its files: a worktree's, loose refs, or packed refs. */

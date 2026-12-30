@@ -22,11 +22,11 @@ const REPLY = "The Session is restarting on updated code; send it again.";
 const names = (list: string[]) => list.length < 3 ? list.join(" and ") : `${list.slice(0, -1).join(", ")}, and ${list.at(-1)}`;
 // In the words of Pi's own warning once it finds its install changed (`maybeShowInstallChangeWarning`, from Pi 1.12).
 const piNotice = (version: string | undefined, id: string) =>
-	`${version ? `Pi was updated to ${version} while this session was running (${VERSION})` : "The Pi installation this session runs from was removed or replaced"}. Restart with \`pd attach ${id}\` to continue this session.`;
+	`${version ? `Pi was updated to ${version} while this session was running (${VERSION})` : "The Pi installation this session runs from was removed or replaced"}. Run /quit, then \`pd attach ${id}\` to continue this session.`;
 const codeNotice = (changes: Change[], id: string) => {
 	const list = [...new Set(changes.map(c => c.name))];
 	const many = list.length > 1;
-	return `${names(list)} ${many ? "were" : "was"} updated while this session was running. Restart with \`pd attach ${id}\` to load the ${many ? "updates" : "update"}.`;
+	return `${names(list)} ${many ? "were" : "was"} updated while this session was running. Run /quit, then \`pd attach ${id}\` to load the ${many ? "updates" : "update"}.`;
 };
 
 export function hostExtension(pi: ExtensionAPI, { treeIdle, rpcClients, handOver }: { treeIdle: () => boolean; rpcClients: () => number; handOver: HandOver }): Host | undefined {
@@ -85,7 +85,7 @@ export function hostExtension(pi: ExtensionAPI, { treeIdle, rpcClients, handOver
 				const changes: Change[] = saved ? codeChanges() : [], nodeGone = saved && !existsSync(process.execPath);
 				const stale = next !== undefined || changes.length > 0 || nodeGone;
 				if (attached && next && !piNoticed) { piNoticed = true; ctx.ui.notify(piNotice(next.version, ctx.sessionManager.getSessionId()), "warning"); }
-				if (attached && changes.length && !codeNoticed) { codeNoticed = true; ctx.ui.notify(codeNotice(changes, ctx.sessionManager.getSessionId()), "warning"); }
+				if (attached && changes.length && !codeNoticed) { codeNoticed = true; ctx.ui.notify(codeNotice(changes, ctx.sessionManager.getSessionId()), "info"); }
 				if (attached || blocked(ctx, stale)) { idleSince = undefined; return; }
 				idleSince ??= Date.now();
 				// A turn may start and end between two checks.

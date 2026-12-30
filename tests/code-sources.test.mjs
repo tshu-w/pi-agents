@@ -105,3 +105,10 @@ test("a directory removed from a larger checkout makes its code out of date, and
 	writeFileSync(join(broken, ".git"), `gitdir: ${join(broken, "gitdir")}\n`);
 	assert.equal(gitHead(broken), undefined);
 });
+
+test("a source is named by its package.json name, else by its directory", () => {
+	const live = repo("pi-roam-attach-live", { "package.json": JSON.stringify({ name: "pi-roam-attach" }), "index.ts": "" });
+	assert.deepEqual(codeSource(join(live, "index.ts")), { kind: "git", root: live, name: "pi-roam-attach" });
+	const dir = repo("dotfiles-named", { "plugins/web/package.json": JSON.stringify({ name: "@dotfiles/web" }), "plugins/web/pi/index.ts": "" });
+	assert.deepEqual(codeSource(join(dir, "plugins/web/pi/index.ts")), { kind: "subdir", root: dir, subdir: "plugins/web", name: "@dotfiles/web" });
+});
