@@ -111,4 +111,7 @@ test("a source is named by its package.json name, else by its directory", () => 
 	assert.deepEqual(codeSource(join(live, "index.ts")), { kind: "git", root: live, name: "pi-roam-attach" });
 	const dir = repo("dotfiles-named", { "plugins/web/package.json": JSON.stringify({ name: "@dotfiles/web" }), "plugins/web/pi/index.ts": "" });
 	assert.deepEqual(codeSource(join(dir, "plugins/web/pi/index.ts")), { kind: "subdir", root: dir, subdir: "plugins/web", name: "@dotfiles/web" });
+	// A blank name goes by the directory.
+	const blank = repo("blank-name", { "package.json": JSON.stringify({ name: " " }), "index.ts": "" });
+	assert.equal(codeSource(join(blank, "index.ts")).name, "blank-name");
 });

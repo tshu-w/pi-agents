@@ -3,7 +3,7 @@ import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 
 const read = file => { try { return readFileSync(file, 'utf8').trim(); } catch {} };
-const field = (dir, key) => { try { const v = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))[key]; return typeof v === 'string' ? v : undefined; } catch {} };
+const field = (dir, key) => { try { const v = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))[key]; return typeof v === 'string' && v.trim() ? v : undefined; } catch {} };
 const version = dir => field(dir, 'version');
 // A source goes by its package's name, else its directory's: a checkout's directory may be named for its use, as a worktree.
 const nameOf = dir => field(dir, 'name') ?? basename(dir);

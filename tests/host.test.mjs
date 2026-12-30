@@ -849,10 +849,11 @@ test("a terminal attached to a Session out of date gets one notice and keeps it,
 	await until(() => opener.text().includes("answer:hello"), "answer");
 	startNextPi(t);
 	// The rest of it may wrap.
-	const notice = /Pi was updated to 0\.0\.1-next|Pi 0\.0\.1-next is installed/g;
-	await until(() => notice.test(opener.text()), "the notice");
+	// pd's own notice, not Pi's, which a failed tool call may show too; spaces taken out, as it may wrap.
+	const notice = /Piwasupdatedto0\.0\.1-next.*?Run\/quit,then`pdattach/g, shown = () => opener.text().replace(/\s+/g, "");
+	await until(() => notice.test(shown()), "the notice");
 	await delay(4000);
-	assert.equal(opener.text().match(notice).length, 1);
+	assert.equal(shown().match(notice).length, 1);
 	assert.deepEqual((await listHosts(paths)).map((entry) => entry.pid), [host.pid]);
 	await detach(opener);
 	// Before the 10 minutes of an idle exit, 6 seconds here.
