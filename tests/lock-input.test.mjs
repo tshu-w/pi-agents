@@ -62,6 +62,9 @@ test("input put back keeps what the user typed meanwhile, after it", () => {
 	seen.draft = "typed meanwhile";
 	assert.deepEqual(input("first"), { action: "handled" });
 	assert.equal(seen.draft, "first\ntyped meanwhile");
+	// A second input put back goes after the first, in the order they were sent, before the draft.
+	assert.deepEqual(input("second"), { action: "handled" });
+	assert.equal(seen.draft, "first\nsecond\ntyped meanwhile");
 });
 
 test("input to a Session another Pi holds is refused with the error, as before", async () => {

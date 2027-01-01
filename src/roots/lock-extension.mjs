@@ -21,7 +21,7 @@ export default function lockExtension(pi, runtime = {}) {
     };
   }
   const stateDir = statePaths().locks;
-  let blocked = STARTING, reopen, replacing = false, alive = true, switchUi;
+  let blocked = STARTING, reopen, replacing = false, alive = true, switchUi, restored = '';
   const pKey = file => `${stateDir}\n${canonicalPath(file)}`;
   const notify = (ctx, msg) => ctx.hasUI ? ctx.ui.notify(msg, 'error') : console.error(msg);
   const discard = (file, val) => {
@@ -89,14 +89,16 @@ export default function lockExtension(pi, runtime = {}) {
     locks.delete(ctx.sessionManager);
   });
   pi.on('input', (e, ctx) => {
-    if (!blocked) return;
+    if (!blocked) { restored = ''; return; }
     const wait = WAIT[blocked];
     if (!wait) return notify(ctx, blocked), { action: 'handled' };
     const ui = blocked === SWITCHING ? switchUi : ctx.hasUI ? ctx.ui : undefined;
     if (e.source === 'interactive' && ui) {
-      // Text typed while earlier input hooks ran stays, after the input put back.
-      const draft = ui.getEditorText();
-      ui.setEditorText(draft.trim() ? `${e.text}\n${draft}` : e.text);
+      // Inputs put back stay in the order they were sent, before any text typed while earlier input hooks ran.
+      const draft = ui.getEditorText(), mine = restored && draft.startsWith(restored) ? restored : '';
+      const rest = draft.slice(mine.length).replace(/^\n/, '');
+      restored = mine ? `${mine}\n${e.text}` : e.text;
+      ui.setEditorText(rest.trim() ? `${restored}\n${rest}` : restored);
     }
     ui ? ui.notify(wait, 'info') : console.error(wait);
     return { action: 'handled' };
