@@ -6,6 +6,11 @@ const locks = globalThis[Symbol.for('pi-agents.extension-locks')] ??= new WeakMa
 const pending = globalThis[Symbol.for('pi-agents.pending-locks')] ??= new Map();
 const switchers = globalThis[Symbol.for('pi-agents.switch-session')] ??= { byManager: new WeakMap(), patched: false };
 
+const STARTING = 'Session lock has not been acquired', SWITCHING = 'Switching to the latest Session';
+// What the user reads when input comes while the Session starts or switches, which Pi keeps in the editor, as it does
+// during its own startup.
+const WAIT = { [STARTING]: 'The Session is still starting. Try again shortly.', [SWITCHING]: 'Wait for the Session switch to finish before sending a message.' };
+
 export default function lockExtension(pi, runtime = {}) {
   if (runtime.runner && !switchers.patched) {
     switchers.patched = true;
@@ -16,7 +21,7 @@ export default function lockExtension(pi, runtime = {}) {
     };
   }
   const stateDir = statePaths().locks;
-  let blocked = 'Session lock has not been acquired', reopen, replacing = false, alive = true;
+  let blocked = STARTING, reopen, replacing = false, alive = true;
   const pKey = file => `${stateDir}\n${canonicalPath(file)}`;
   const notify = (ctx, msg) => ctx.hasUI ? ctx.ui.notify(msg, 'error') : console.error(msg);
   const discard = (file, val) => {
@@ -56,7 +61,7 @@ export default function lockExtension(pi, runtime = {}) {
       const value = { id, lock };
       pending.set(pKey(file), value);
       reopen = { file, value };
-      blocked = 'Switching to the latest Session';
+      blocked = SWITCHING;
       setTimeout(async () => {
         if (!alive || !reopen) return;
         const { file: f, value: v } = reopen;
@@ -81,7 +86,14 @@ export default function lockExtension(pi, runtime = {}) {
     locks.get(ctx.sessionManager)?.release();
     locks.delete(ctx.sessionManager);
   });
-  pi.on('input', (_e, ctx) => blocked ? (notify(ctx, blocked), { action: 'handled' }) : undefined);
+  pi.on('input', (e, ctx) => {
+    if (!blocked) return;
+    const wait = WAIT[blocked];
+    if (!wait) return notify(ctx, blocked), { action: 'handled' };
+    if (e.source === 'interactive' && ctx.hasUI) ctx.ui.setEditorText(e.text);
+    ctx.hasUI ? ctx.ui.notify(wait, 'info') : console.error(wait);
+    return { action: 'handled' };
+  });
   pi.on('tool_call', () => blocked ? { block: true, reason: blocked, terminate: true } : undefined);
   pi.on('user_bash', () => blocked ? { result: { output: blocked, exitCode: 1, cancelled: true, truncated: false } } : undefined);
   for (const e of ['session_before_compact', 'session_before_tree', 'session_before_fork']) pi.on(e, () => blocked ? { cancel: true } : undefined);
