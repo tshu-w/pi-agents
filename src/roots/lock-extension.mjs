@@ -21,7 +21,7 @@ export default function lockExtension(pi, runtime = {}) {
     };
   }
   const stateDir = statePaths().locks;
-  let blocked = STARTING, reopen, replacing = false, alive = true;
+  let blocked = STARTING, reopen, replacing = false, alive = true, switchUi;
   const pKey = file => `${stateDir}\n${canonicalPath(file)}`;
   const notify = (ctx, msg) => ctx.hasUI ? ctx.ui.notify(msg, 'error') : console.error(msg);
   const discard = (file, val) => {
@@ -62,6 +62,8 @@ export default function lockExtension(pi, runtime = {}) {
       pending.set(pKey(file), value);
       reopen = { file, value };
       blocked = SWITCHING;
+      // Pi retires this context before it makes the new Session, while input may still come here.
+      switchUi = ctx.hasUI ? ctx.ui : undefined;
       setTimeout(async () => {
         if (!alive || !reopen) return;
         const { file: f, value: v } = reopen;
@@ -90,8 +92,13 @@ export default function lockExtension(pi, runtime = {}) {
     if (!blocked) return;
     const wait = WAIT[blocked];
     if (!wait) return notify(ctx, blocked), { action: 'handled' };
-    if (e.source === 'interactive' && ctx.hasUI) ctx.ui.setEditorText(e.text);
-    ctx.hasUI ? ctx.ui.notify(wait, 'info') : console.error(wait);
+    const ui = blocked === SWITCHING ? switchUi : ctx.hasUI ? ctx.ui : undefined;
+    if (e.source === 'interactive' && ui) {
+      // Text typed while earlier input hooks ran stays, after the input put back.
+      const draft = ui.getEditorText();
+      ui.setEditorText(draft.trim() ? `${e.text}\n${draft}` : e.text);
+    }
+    ui ? ui.notify(wait, 'info') : console.error(wait);
     return { action: 'handled' };
   });
   pi.on('tool_call', () => blocked ? { block: true, reason: blocked, terminate: true } : undefined);

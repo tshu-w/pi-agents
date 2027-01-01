@@ -20,12 +20,12 @@ const session = (id) => {
 function start(id) {
 	const handlers = new Map();
 	lockExtension({ on: (event, handler) => handlers.set(event, handler) });
-	const seen = { notices: [], editor: [], shutdown: false };
+	const seen = { notices: [], editor: [], draft: "", shutdown: false };
 	const file = session(id);
 	const ctx = {
 		mode: "tui", hasUI: true,
 		sessionManager: { getSessionFile: () => file, getSessionId: () => id },
-		ui: { notify: (message, level) => seen.notices.push([message, level]), setEditorText: (text) => seen.editor.push(text) },
+		ui: { notify: (message, level) => seen.notices.push([message, level]), setEditorText: (text) => { seen.editor.push(text); seen.draft = text; }, getEditorText: () => seen.draft },
 		shutdown() { seen.shutdown = true; },
 	};
 	const input = (text, source = "interactive") => handlers.get("input")({ type: "input", text, source }, ctx);
@@ -43,15 +43,25 @@ test("input before the Session is ready goes back to the editor with a notice, a
 	await handlers.get("session_shutdown")({ reason: "quit" }, ctx);
 });
 
-test("input while the Session switches goes back to the editor and does not pass", async () => {
+test("input while the Session switches goes back to the editor and does not pass, though Pi has retired the old context", async () => {
 	const { handlers, ctx, seen, input } = start("switching");
 	await handlers.get("session_start")({ reason: "startup" }, ctx);
 	const target = session("switch-target");
 	assert.deepEqual(handlers.get("session_before_switch")({ reason: "resume", targetSessionFile: target }, ctx), { cancel: true });
-	assert.deepEqual(input("while switching"), { action: "handled" });
+	// Pi retires the old runner's context before the new Session is made; input may still reach this hook.
+	const retired = { ...ctx };
+	for (const key of ["hasUI", "ui", "mode"]) Object.defineProperty(retired, key, { get() { throw new Error("stale context"); } });
+	assert.deepEqual(handlers.get("input")({ type: "input", text: "while switching", source: "interactive" }, retired), { action: "handled" });
 	assert.deepEqual(seen.editor, ["while switching"]);
 	assert.deepEqual(seen.notices.at(-1), ["Wait for the Session switch to finish before sending a message.", "info"]);
 	await handlers.get("session_shutdown")({ reason: "quit" }, ctx);
+});
+
+test("input put back keeps what the user typed meanwhile, after it", () => {
+	const { seen, input } = start("draft");
+	seen.draft = "typed meanwhile";
+	assert.deepEqual(input("first"), { action: "handled" });
+	assert.equal(seen.draft, "first\ntyped meanwhile");
 });
 
 test("input to a Session another Pi holds is refused with the error, as before", async () => {
