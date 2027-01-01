@@ -18,7 +18,7 @@ type Change = { name: string; from: string; to: string };
 // How long a Session out of date stays idle before it switches: its first turn after may read its whole context again,
 // which a provider's prompt cache, idle as long, keeps no longer anyway; it also takes in several updates at once.
 const SWITCH_IDLE_MS = 5 * 60_000;
-const REPLY = "The Session is restarting on updated code; send it again.";
+const REPLY = "The Session is restarting to load an update. Try again shortly.";
 const names = (list: string[]) => list.length < 3 ? list.join(" and ") : `${list.slice(0, -1).join(", ")}, and ${list.at(-1)}`;
 // In the words of Pi's own warning once it finds its install changed (`maybeShowInstallChangeWarning`, from Pi 1.12).
 const piNotice = (version: string | undefined, id: string) =>

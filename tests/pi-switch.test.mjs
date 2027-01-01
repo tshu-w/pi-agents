@@ -24,7 +24,7 @@ registerHooks({
 });
 
 const IDLE = 5 * 60_000;
-const REPLY = "The Session is restarting on updated code; send it again.";
+const REPLY = "The Session is restarting to load an update. Try again shortly.";
 const piNotice = (version, id) => `${version ? `Pi was updated to ${version} while this session was running (${pi.VERSION})` : "The Pi installation this session runs from was removed or replaced"}. Run /quit, then \`pd attach ${id}\` to continue this session.`;
 
 const fakePi = (name, version) => {
