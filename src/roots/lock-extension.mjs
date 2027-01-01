@@ -95,8 +95,8 @@ export default function lockExtension(pi, runtime = {}) {
     const ui = blocked === SWITCHING ? switchUi : ctx.hasUI ? ctx.ui : undefined;
     if (e.source === 'interactive' && ui) {
       // Inputs put back stay in the order they were sent, before any text typed while earlier input hooks ran.
-      const draft = ui.getEditorText(), mine = restored && draft.startsWith(restored) ? restored : '';
-      const rest = draft.slice(mine.length).replace(/^\n/, '');
+      const draft = ui.getEditorText(), mine = restored && (draft === restored || draft.startsWith(`${restored}\n`)) ? restored : '';
+      const rest = mine ? draft.slice(mine.length + 1) : draft;
       restored = mine ? `${mine}\n${e.text}` : e.text;
       ui.setEditorText(rest.trim() ? `${restored}\n${rest}` : restored);
     }
