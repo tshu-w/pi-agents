@@ -4,13 +4,16 @@ import { closeSync, constants, lstatSync, mkdirSync, openSync, readdirSync, real
 import { basename, dirname, join, resolve } from 'node:path';
 
 export class SessionOccupiedError extends Error {
-  constructor(sessionId, owner) {
+  /** `hosted`: a pd host holds it, which `pd attach` reaches. */
+  constructor(sessionId, owner, hosted = false) {
     const label = sessionId.startsWith('id:') ? sessionId.slice(3) : basename(sessionId.slice(5), '.jsonl').split('_').pop();
-    super(`[pi-agents] Session ${label} is in use${owner ? ` (PID ${owner.pid})` : ''}. Quit the other Pi instance.`);
+    const pid = owner ? ` (PID ${owner.pid})` : '';
+    super(hosted ? `Session ${label} is open in another Pi${pid}. Run \`pd attach ${label}\` to use it.` : `Session ${label} is open in a Pi started without pd${pid}. Quit it there, then open it here.`);
     this.name = 'SessionOccupiedError';
     this.code = 'SESSION_OCCUPIED';
     this.sessionId = sessionId;
     this.owner = owner;
+    this.label = label;
   }
 }
 

@@ -153,7 +153,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		const active = pi.getActiveTools();
 		if (warnedBoth || !active.includes(PROGRAM_TOOL_NAME) || !active.includes(CODEMODE_TOOL_NAME)) return;
 		warnedBoth = true;
-		current.ui.notify("Both `program` and `codemode` are active and do a similar job; disable `codemode` to avoid declaring the script API twice.", "warning");
+		current.ui.notify("Both `program` and `codemode` are active and do a similar job; remove `codemode` from `defaultTools` or `--tools` to avoid declaring the script API twice.", "warning");
 	});
 	pi.on("session_before_compact", ev => addProgramFiles(ev.branchEntries as never, ev.preparation.firstKeptEntryId, ev.preparation.fileOps));
 	pi.on("session_shutdown", async ev => {
@@ -172,7 +172,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	const programTools = registerProgramTools(pi, { agentDir, settings, piCodemode, requireNode });
 	pi.registerMessageRenderer(MESSAGE_TYPE, renderAgentMessage);
 	pi.registerCommand("tasks", {
-		description: "Watch an Agent or Program; `/tasks panel` toggles the panel",
+		description: "Watch an Agent or Program (/tasks panel toggles the panel)",
 		handler: async (args, current) => {
 			if (args.trim() === "panel") return panel.toggle();
 			if (args.trim()) return current.ui.notify("Usage: /tasks [panel]", "error");

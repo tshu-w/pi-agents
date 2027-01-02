@@ -196,7 +196,7 @@ test("a root in another process is listed with its state and cannot be opened tw
 
 	const second = runPi(["--session", target.file], target.cwd);
 	await second.exited;
-	assert.match(second.output(), /Session live-c is in use/);
+	assert.match(second.output(), /Session live-c is open in a Pi started without pd \(PID \d+\)\. Quit it there, then open it here\./);
 	assert.equal(first.child.exitCode, null);
 
 	const handlers = new Map();
@@ -211,7 +211,7 @@ test("a root in another process is listed with its state and cannot be opened tw
 		},
 		shutdown() { shutdown = true; },
 	});
-	assert.match(notice ?? "", /Session live-c is in use/);
+	assert.match(notice ?? "", /^Session live-c is open in a Pi started without pd \(PID \d+\)\. Quit it there, then open it here\.$/);
 	assert.equal(dialog, false);
 	assert.equal(shutdown, true);
 

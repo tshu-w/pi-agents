@@ -1009,3 +1009,21 @@ test("userQueue withdraw aborts an unstarted turn whose only input was the user'
 	assert.equal(owner.agents.counts(bId).state, "idle");
 	await root.close();
 });
+
+test("an owned Agent whose extension fails to start fails its input, naming each extension on a line of its own", async () => {
+	const dir = mkdtempSync(join(agentDir, "ext-"));
+	const files = ["one", "two"].map((name) => {
+		const file = join(dir, `${name}.mjs`);
+		writeFileSync(file, `export default (pi) => { pi.on("session_start", () => { throw new Error("${name} broke"); }); };`);
+		return file;
+	});
+	const root = await startRoot({ extensions: files });
+	try {
+		await root.call({ action: "spawn", name: "broken", message: "hello" });
+		await root.call({ action: "wait", target: "broken", timeout: 30 });
+		const result = textOf((await notification(root.session, /^<agent-result name="broken"/)).content);
+		assert.ok(result.includes(`Failed to load extension "${files[0]}": one broke\nFailed to load extension "${files[1]}": two broke`), result);
+	} finally {
+		await root.close();
+	}
+});

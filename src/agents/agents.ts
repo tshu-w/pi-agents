@@ -736,10 +736,10 @@ export class Agents {
 		try {
 			await session.bindExtensions({
 				mode: "print",
-				onError: e => started ? this.ctx.ui.notify(`Agent ${label(agent.record, this.ids())}: ${e.extensionPath} (${e.event}): ${e.error}`, "error") : errors.push(e),
+				onError: e => started ? this.ctx.ui.notify(`Agent ${label(agent.record, this.ids())}: Extension "${e.extensionPath}" error: ${e.error}`, "error") : errors.push(e),
 				commandContextActions: { waitForIdle: () => session.waitForIdle(), newSession: unsupported, switchSession: unsupported, fork: unsupported, navigateTree: unsupported, reload: unsupported },
 			});
-			if (errors.length) throw new Error(`Extension initialization failed: ${errors.map(e => `${e.extensionPath} (${e.event}): ${e.error}`).join("; ")}`);
+			if (errors.length) throw new Error(errors.map(e => `Failed to load extension "${e.extensionPath}": ${e.error}`).join("\n"));
 			started = true;
 		} catch (e) {
 			try { await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" }); } finally { session.dispose(); }

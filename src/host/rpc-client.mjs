@@ -5,7 +5,7 @@ import { fault, PROGRAM_MESSAGE, runOutput } from '../roots/paths.mjs';
 import { readSessionHeader, readSessionId } from '../roots/guard.mjs';
 import { isLocked, lockKeys, SessionOccupiedError } from '../roots/locks.mjs';
 import { openStream, request } from '../roots/transport.mjs';
-import { alive, holdsFile, hostStatus, settledHosts, startHost } from './client.mjs';
+import { alive, holdsFile, hostStatus, occupiedBy, settledHosts, startHost } from './client.mjs';
 
 const TIMEOUT_MS = 30000;
 const READS = new Set(['get_state', 'get_entries', 'get_messages', 'get_tree', 'get_commands', 'get_available_models',
@@ -105,7 +105,7 @@ export async function runHeadless({ pi, root, paths, args, mode, findRunning, wa
     const file = !running && parsed.session && resolve(parsed.session), id = file && readSessionId(file);
     if (id) {
       if (await request(paths.session(id), { action: 'status' }).then(() => true, () => false)) return warnIgnored(hostArgs), connect(paths, id, handlers, () => true, role);
-      if (isLocked(paths.locks, file, id)) throw new SessionOccupiedError(lockKeys(file, id)[1]);
+      if (isLocked(paths.locks, file, id)) throw await occupiedBy(paths, new SessionOccupiedError(lockKeys(file, id)[1]));
     }
     if (!running) {
       try { status = await host(hostArgs, process.cwd()); }

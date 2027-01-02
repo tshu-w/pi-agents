@@ -262,3 +262,10 @@ test("a root whose Pi is out of date wakes another with the Pi a later Session r
 	await runtime.send({ id: "woken", label: "woken" }, "followUp", "hello");
 	assert.deepEqual([launches[1].args[0], launches[1].env.PI_PACKAGE_DIR], [join(next, "dist/cli.js"), next]);
 });
+
+test("a failed send says why in whole sentences", async () => {
+	const { sendError } = await import("../src/roots/runtime.ts");
+	const err = (code, message, extra = {}) => Object.assign(new Error(message), { code, ...extra });
+	assert.equal(sendError('"main"', err("UNAVAILABLE", "it has no available model")), '"main" cannot take messages because it has no available model.');
+	assert.equal(sendError('"main"', err("EOTHER", "boom")), 'Sending to "main" failed: boom');
+});

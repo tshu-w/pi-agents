@@ -138,6 +138,10 @@ export function conversation({ tui: T, pi, themes }, messages, { outputPad, work
   return view;
 }
 
+/** What the workbench says of a message it could not send to the Session `named`. */
+export const sendFailure = (named, e) => e.code === 'UNAVAILABLE' ? `${named} cannot take messages because ${e.message}.`
+  : e.code === 'ETIMEDOUT' ? `${named} did not confirm the message in time. It may have received it.` : e.message;
+
 const timeOf = s => Math.max(s.finishedAt ?? 0, Date.parse(s.updatedAt ?? '') || 0);
 /** The shortest prefix of a Session's ID, at least 8 characters, that no other Session's ID starts with. */
 const shortOf = (s, sessions) => {
@@ -205,7 +209,7 @@ export async function workbench({ pi: executable, root: piRoot, paths, sessionDi
       : theme.fg(s.attention === 'failed' ? 'error' : s.attention === 'done' ? 'success' : 'dim', s.running ? '●' : '○');
     let act = s.status === 'working' ? (s.tool ? `running ${s.tool}` : 'working')
       : s.status === 'blocked' ? 'waiting for your answer'
-      : s.status === 'unknown' ? 'running outside the workbench' : s.reply ?? '';
+      : s.status === 'unknown' ? 'open in a Pi started without pd' : s.reply ?? '';
     if (s.agents > 0) act += `${act ? ' · ' : ''}${s.agents} ${s.agents === 1 ? 'agent' : 'agents'} running`;
     const nw = Math.min(32, Math.max(12, Math.floor(w * 0.3))), fitted = T.truncateToWidth(labelOf(s, sessions), nw, '…', true);
     const name = s.main ? theme.fg('accent', fitted) : fitted;
@@ -271,7 +275,7 @@ export async function workbench({ pi: executable, root: piRoot, paths, sessionDi
       }
       if (T.matchesKey(data, 'ctrl+x')) {
         const s = selected()?.session;
-        if (!['working', 'blocked'].includes(s?.status) || !stream) return say('The selected Session is not working.', 'warning');
+        if (!['working', 'blocked'].includes(s?.status) || !stream) return say('The selected Session is not working.');
         stream.send({ type: 'interrupt', id: s.id }); return say(`Stopping ${named(s)}…`);
       }
       if (empty && keybindings.matches(data, 'app.session.delete')) return void remove(selected()?.session);
@@ -319,7 +323,7 @@ export async function workbench({ pi: executable, root: piRoot, paths, sessionDi
       await sending.get(s.id);
       const match = h => h.session?.id === s.id, hosted = (await settledHosts(paths, match)).find(match);
       if (hosted) return await attachTo(hosted.socket, s.id);
-      if (s.running || s.status === 'unknown') return say(`${named(s)} runs outside a host; attach it after it exits.`, 'warning');
+      if (s.running || s.status === 'unknown') return say(`${named(s)} is open in a Pi started without pd. Quit it there, then open it here.`, 'warning');
       say(`Starting ${named(s)}…`);
       await attachTo(await startHost(paths, { pi: executable, args: ['--session', s.sessionFile], cwd: s.cwd, cols: process.stdout.columns, rows: process.stdout.rows, waitForTerminal: true }), s.id);
     } catch (e) { say(e.message, 'error'); } finally { mode = { kind: 'list' }; }
@@ -451,7 +455,7 @@ export async function workbench({ pi: executable, root: piRoot, paths, sessionDi
       const settled = pending.then(() => {}, () => {});
       sending.set(s.id, settled);
       void settled.then(() => { if (sending.get(s.id) === settled) sending.delete(s.id); });
-      try { await pending; say(`Sent to ${named(s)}.`); } catch (e) { say(e.message, 'error'); }
+      try { await pending; say(`Sent to ${named(s)}.`); } catch (e) { say(sendFailure(named(s), e), 'error'); }
       return;
     }
     try { await startHost(paths, { pi: executable, args: [text], cwd: process.cwd(), cols: process.stdout.columns, rows: process.stdout.rows }); say('Started a new Session.'); }

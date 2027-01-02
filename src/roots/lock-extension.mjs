@@ -1,4 +1,5 @@
 import { canonicalPath, reserve } from './locks.mjs';
+import { occupiedBy } from '../host/client.mjs';
 import { resolvePath, statePaths } from './paths.mjs';
 import { readSessionId } from './guard.mjs';
 
@@ -10,6 +11,7 @@ const STARTING = 'Session lock has not been acquired', SWITCHING = 'Switching to
 // What the user reads when input comes while the Session starts or switches, which Pi keeps in the editor, as it does
 // during its own startup.
 const WAIT = { [STARTING]: 'The Session is still starting. Try again shortly.', [SWITCHING]: 'Wait for the Session switch to finish before sending a message.' };
+
 
 export default function lockExtension(pi, runtime = {}) {
   if (runtime.runner && !switchers.patched) {
@@ -23,7 +25,7 @@ export default function lockExtension(pi, runtime = {}) {
   const stateDir = statePaths().locks;
   let blocked = STARTING, reopen, replacing = false, alive = true, switchUi, restored = '';
   const pKey = file => `${stateDir}\n${canonicalPath(file)}`;
-  const notify = (ctx, msg) => ctx.hasUI ? ctx.ui.notify(msg, 'error') : console.error(msg);
+  const notify = (ctx, msg, level = 'error') => ctx.hasUI ? ctx.ui.notify(msg, level) : console.error(msg);
   const discard = (file, val) => {
     if (pending.get(pKey(file)) !== val) return;
     pending.delete(pKey(file));
@@ -43,7 +45,7 @@ export default function lockExtension(pi, runtime = {}) {
       if (runtime.start) await runtime.start(ctx);
       blocked = undefined;
     } catch (e) {
-      blocked = e.message;
+      blocked = (await occupiedBy(statePaths(), e)).message;
       notify(ctx, blocked);
       ctx.shutdown();
     }
@@ -71,8 +73,8 @@ export default function lockExtension(pi, runtime = {}) {
         replacing = true;
         try {
           const sw = switchers.byManager.get(ctx.sessionManager);
-          if (!sw) throw new Error('Session handover is unavailable; reopen the Session with /resume.');
-          if ((await sw(f)).cancelled) { notify(ctx, 'Session handover reload was cancelled.'); blocked = undefined; }
+          if (!sw) throw new Error(`Failed to resume the Session. Run /quit, then \`pd attach ${v.id}\` to open it.`);
+          if ((await sw(f)).cancelled) { notify(ctx, 'Resume cancelled', 'info'); blocked = undefined; }
         } catch (e) { notify(ctx, e.message); blocked = undefined; }
         finally { replacing = false; discard(f, v); }
       }, 0);

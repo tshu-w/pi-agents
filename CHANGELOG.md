@@ -9,6 +9,7 @@
 
 ### Changed
 
+- Messages for users read as whole sentences: a Session held elsewhere says whether to `pd attach` it or quit the Pi started without pd; a send the workbench could not make says why, or that the Session may have received it; a resume that cannot hand over says to run `/quit`, then `pd attach`, and one cancelled is a notice; an owned Agent whose extension fails names each extension on a line of its own.
 - A message typed while the Session is still starting or switching goes back to the editor with a notice, as Pi does during its own startup, instead of an error that dropped it.
 - The `agent` and `program` tools add usage guidelines to the system prompt again.
 - From Pi 1.11, the model's direct call of a tool only `program` scripts reach says to call it from a program script, as codemode's does, instead of "Tool X not found".

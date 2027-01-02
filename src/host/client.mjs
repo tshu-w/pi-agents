@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { nodeForLaunch } from '../pi.mjs';
-import { canonicalPath } from '../roots/locks.mjs';
+import { canonicalPath, SessionOccupiedError } from '../roots/locks.mjs';
 import { fault, prepareDirectory } from '../roots/paths.mjs';
 import { FRAME, frame, json, readFrames } from './frames.mjs';
 
@@ -41,6 +41,14 @@ export function hostStatus(path) {
     socket.on('connect', () => socket.write(frame(FRAME.status)));
     readFrames(socket, (type, body) => { if (type === FRAME.status) { res(json(body)); socket.destroy(); } });
   });
+}
+
+/** `e` as it says who holds the Session: a pd host, other than the one this Pi runs in, or a Pi started without pd. */
+export async function occupiedBy(paths, e) {
+  if (!(e instanceof SessionOccupiedError)) return e;
+  const own = Number(process.env.PI_AGENTS_HOST_PID);
+  const hosted = await listHosts(paths).then(hosts => hosts.some(h => h.pid !== own && h.session?.id === e.label), () => false);
+  return hosted ? new SessionOccupiedError(e.sessionId, e.owner, true) : e;
 }
 
 export async function listHosts(paths) {

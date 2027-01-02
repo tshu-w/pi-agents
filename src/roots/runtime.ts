@@ -27,12 +27,17 @@ const SEND_ERRORS: Record<string, (l: string, m: string) => string> = {
 	ECONNREFUSED: l => `${l} is offline, and a write does not start it. Send an input instead.`,
 	NOT_READY: l => `${l} is still starting. Try again shortly.`,
 	HOST_START_FAILED: (l, m) => `${l} could not start: ${m}`,
-	UNAVAILABLE: (l, m) => `${l} cannot take messages: ${m}.`,
+	UNAVAILABLE: (l, m) => `${l} cannot take messages because ${m}.`,
 	SESSION_OCCUPIED: l => `${l} is open in another Pi and cannot take messages.`,
 	UNKNOWN_AGENT: l => `No saved Session of ${l} was found.`,
 	SERVER_CLOSED: l => `${l} is offline, and a write does not start it. Send an input instead.`,
 	ETIMEDOUT: l => `${l} did not accept the message in time. Try again later.`,
 };
+
+/** What the model reads of a send that failed. */
+export function sendError(label: string, err: SendError): string {
+	return err.code && Object.hasOwn(SEND_ERRORS, err.code) ? SEND_ERRORS[err.code](label, err.message) : `Sending to ${label} failed: ${err.message}`;
+}
 
 export function createRootRuntime(pi: ExtensionAPI, hooks: RootHooks) {
 	const paths = statePaths(), sessionDir = resolveSessionDir(), rpc = createRpc();
@@ -187,7 +192,7 @@ export function createRootRuntime(pi: ExtensionAPI, hooks: RootHooks) {
 				const err = e as SendError;
 				if (signal?.aborted) throw new Error("Operation aborted");
 				if (resent) throw new Error(`${target.label} did not confirm the message. It may have received it.`);
-				throw new Error(err.code && Object.hasOwn(SEND_ERRORS, err.code) ? SEND_ERRORS[err.code](target.label, err.message) : `Sending to ${target.label} failed: ${err.message}`);
+				throw new Error(sendError(target.label, err));
 			}
 		},
 		async start(ctx: ExtensionContext): Promise<void> {

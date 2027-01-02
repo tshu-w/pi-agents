@@ -450,7 +450,7 @@ test("--mode rpc --session joins a Session a Pi outside a host holds, or reports
 	const occupied = await run(["--mode", "rpc", "--session", sessionFile]);
 	await killAndWait(holder);
 	assert.equal(occupied.code, 1);
-	assert.match(occupied.stderr, new RegExp(`Session ${host.session.id} is in use`));
+	assert.match(occupied.stderr, new RegExp(`Session ${host.session.id} is open in a Pi started without pd\\. Quit it there, then open it here\\.`));
 	assert.deepEqual(await listHosts(paths), []);
 });
 

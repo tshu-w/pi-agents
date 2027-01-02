@@ -81,9 +81,32 @@ test("input to a Session another Pi holds is refused with the error, as before",
 		assert.deepEqual(input("lost?"), { action: "handled" });
 		assert.deepEqual(seen.editor, []);
 		assert.equal(seen.notices.length, 1);
-		assert.match(seen.notices[0][0], /is in use/);
+		assert.match(seen.notices[0][0], new RegExp(`^Session held is open in a Pi started without pd \\(PID ${holder.pid}\\)\\. Quit it there, then open it here\\.$`));
 		assert.equal(seen.notices[0][1], "error");
 	} finally { await killAndWait(holder); }
+});
+
+test("a Session another Pi holds is named by who holds it, pd's host or a Pi started without pd", async () => {
+	const { SessionOccupiedError } = await import("../src/roots/locks.mjs");
+	assert.equal(new SessionOccupiedError("id:abc", { pid: 42 }, true).message, "Session abc is open in another Pi (PID 42). Run `pd attach abc` to use it.");
+	assert.equal(new SessionOccupiedError("id:abc").message, "Session abc is open in a Pi started without pd. Quit it there, then open it here.");
+});
+
+test("a resume that cannot hand over says to quit and attach, and one cancelled is info", async () => {
+	const { handlers, ctx, seen } = start("resume-from");
+	await handlers.get("session_start")({ reason: "startup" }, ctx);
+	const target = session("resume-to");
+	handlers.get("session_before_switch")({ reason: "resume", targetSessionFile: target }, ctx);
+	await new Promise((resolve) => setTimeout(resolve, 20));
+	assert.deepEqual(seen.notices.at(-1), ["Failed to resume the Session. Run /quit, then `pd attach resume-to` to open it.", "error"]);
+	await handlers.get("session_shutdown")({ reason: "quit" }, ctx);
+	const cancelled = start("resume-c");
+	await cancelled.handlers.get("session_start")({ reason: "startup" }, cancelled.ctx);
+	globalThis[Symbol.for("pi-agents.switch-session")].byManager.set(cancelled.ctx.sessionManager, async () => ({ cancelled: true }));
+	cancelled.handlers.get("session_before_switch")({ reason: "resume", targetSessionFile: session("resume-c-to") }, cancelled.ctx);
+	await new Promise((resolve) => setTimeout(resolve, 20));
+	assert.deepEqual(cancelled.seen.notices.at(-1), ["Resume cancelled", "info"]);
+	await cancelled.handlers.get("session_shutdown")({ reason: "quit" }, cancelled.ctx);
 });
 
 test("input that did not come from the editor is not put back there", () => {
