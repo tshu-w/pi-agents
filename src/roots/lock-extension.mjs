@@ -11,6 +11,8 @@ const STARTING = 'Session lock has not been acquired', SWITCHING = 'Switching to
 // What the user reads when input comes while the Session starts or switches, which Pi keeps in the editor, as it does
 // during its own startup.
 const WAIT = { [STARTING]: 'The Session is still starting. Try again shortly.', [SWITCHING]: 'Wait for the Session switch to finish before sending a message.' };
+// What tool calls and `!` commands get meanwhile.
+const REFUSED = { [STARTING]: WAIT[STARTING], [SWITCHING]: 'Wait for the Session switch to finish.' };
 
 
 export default function lockExtension(pi, runtime = {}) {
@@ -109,7 +111,7 @@ export default function lockExtension(pi, runtime = {}) {
     ui ? ui.notify(wait, 'info') : console.error(wait);
     return { action: 'handled' };
   });
-  pi.on('tool_call', () => blocked ? { block: true, reason: blocked, terminate: true } : undefined);
-  pi.on('user_bash', () => blocked ? { result: { output: blocked, exitCode: 1, cancelled: true, truncated: false } } : undefined);
+  pi.on('tool_call', () => blocked ? { block: true, reason: REFUSED[blocked] ?? blocked, terminate: true } : undefined);
+  pi.on('user_bash', () => blocked ? { result: { output: REFUSED[blocked] ?? blocked, exitCode: 1, cancelled: true, truncated: false } } : undefined);
   for (const e of ['session_before_compact', 'session_before_tree', 'session_before_fork']) pi.on(e, () => blocked ? { cancel: true } : undefined);
 }

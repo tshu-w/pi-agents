@@ -110,6 +110,17 @@ test("a Session another Pi holds is named by who holds it, pd's host or a Pi sta
 	assert.equal(new SessionOccupiedError("id:abc").message, "Session abc is open in a Pi started without pd. Quit it there, then open it here.");
 });
 
+test("tool calls and ! commands while the Session starts or switches are refused with the notices", async () => {
+	const { handlers, ctx } = start("tools");
+	assert.deepEqual(handlers.get("tool_call")({}, ctx), { block: true, reason: "The Session is still starting. Try again shortly.", terminate: true });
+	assert.equal(handlers.get("user_bash")({}, ctx).result.output, "The Session is still starting. Try again shortly.");
+	await handlers.get("session_start")({ reason: "startup" }, ctx);
+	handlers.get("session_before_switch")({ reason: "resume", targetSessionFile: session("tools-target") }, ctx);
+	assert.equal(handlers.get("tool_call")({}, ctx).reason, "Wait for the Session switch to finish.");
+	assert.equal(handlers.get("user_bash")({}, ctx).result.output, "Wait for the Session switch to finish.");
+	await handlers.get("session_shutdown")({ reason: "quit" }, ctx);
+});
+
 test("a resume that cannot hand over says to quit and attach, and one cancelled is info", async () => {
 	const { handlers, ctx, seen } = start("resume-from");
 	await handlers.get("session_start")({ reason: "startup" }, ctx);

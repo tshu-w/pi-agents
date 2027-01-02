@@ -34,8 +34,9 @@ const SEND_ERRORS: Record<string, (l: string, m: string) => string> = {
 	ETIMEDOUT: l => `${l} did not accept the message in time. Try again later.`,
 };
 
-/** What the model reads of a send that failed. */
+/** What the model reads of a send that failed: a timeout that may have delivered it does not ask to send again. */
 export function sendError(label: string, err: SendError): string {
+	if (err.code === "ETIMEDOUT" && err.uncertainDelivery !== false) return `${label} did not confirm the message in time. It may have received it.`;
 	return err.code && Object.hasOwn(SEND_ERRORS, err.code) ? SEND_ERRORS[err.code](label, err.message) : `Sending to ${label} failed: ${err.message}`;
 }
 
