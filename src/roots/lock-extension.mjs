@@ -45,7 +45,7 @@ export default function lockExtension(pi, runtime = {}) {
       if (runtime.start) await runtime.start(ctx);
       blocked = undefined;
     } catch (e) {
-      blocked = (await occupiedBy(statePaths(), e)).message;
+      blocked = (await occupiedBy(statePaths(), e, manager.getSessionId())).message;
       notify(ctx, blocked);
       ctx.shutdown();
     }
@@ -79,7 +79,11 @@ export default function lockExtension(pi, runtime = {}) {
         finally { replacing = false; discard(f, v); }
       }, 0);
       return { cancel: true };
-    } catch (e) { notify(ctx, e.message); return { cancel: true }; }
+    } catch (e) {
+      let id; try { id = readSessionId(resolvePath(event.targetSessionFile)); } catch {}
+      // Pi awaits this, so that the notice uses the context while it is current.
+      return occupiedBy(statePaths(), e, id).then(err => { notify(ctx, err.message); return { cancel: true }; });
+    }
   });
 
   pi.on('session_shutdown', async (event, ctx) => {

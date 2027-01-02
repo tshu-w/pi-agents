@@ -43,12 +43,14 @@ export function hostStatus(path) {
   });
 }
 
-/** `e` as it says who holds the Session: a pd host, other than the one this Pi runs in, or a Pi started without pd. */
-export async function occupiedBy(paths, e) {
-  if (!(e instanceof SessionOccupiedError)) return e;
-  const own = Number(process.env.PI_AGENTS_HOST_PID);
-  const hosted = await listHosts(paths).then(hosts => hosts.some(h => h.pid !== own && h.session?.id === e.label), () => false);
-  return hosted ? new SessionOccupiedError(e.sessionId, e.owner, true) : e;
+/**
+ * `e` as it says who holds the Session `id`: a pd host, other than the one whose Pi this process is, or a Pi started
+ * without pd.
+ */
+export async function occupiedBy(paths, e, id) {
+  if (!(e instanceof SessionOccupiedError) || !id) return e;
+  const hosted = await listHosts(paths).then(hosts => hosts.some(h => h.pid !== process.ppid && h.session?.id === id), () => false);
+  return new SessionOccupiedError(id ? `id:${id}` : e.sessionId, e.owner, hosted);
 }
 
 export async function listHosts(paths) {

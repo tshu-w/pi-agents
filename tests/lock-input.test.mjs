@@ -10,18 +10,18 @@ const { statePaths } = await import("../src/roots/paths.mjs");
 
 const dir = mkdtempSync("/tmp/pa-lock-input-");
 process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
-const session = (id) => {
-	const file = join(dir, `${id}.jsonl`);
+const session = (id, name = id) => {
+	const file = join(dir, `${name}.jsonl`);
 	writeFileSync(file, `${JSON.stringify({ type: "session", version: 3, id, timestamp: new Date().toISOString(), cwd: dir })}\n`);
 	return file;
 };
 
 /** The extension with its handlers, and a context that records what the user sees. */
-function start(id) {
+function start(id, name = id) {
 	const handlers = new Map();
 	lockExtension({ on: (event, handler) => handlers.set(event, handler) });
 	const seen = { notices: [], editor: [], draft: "", shutdown: false };
-	const file = session(id);
+	const file = session(id, name);
 	const ctx = {
 		mode: "tui", hasUI: true,
 		sessionManager: { getSessionFile: () => file, getSessionId: () => id },
@@ -86,6 +86,24 @@ test("input to a Session another Pi holds is refused with the error, as before",
 	} finally { await killAndWait(holder); }
 });
 
+test("a Session a pd host holds says to attach it", async () => {
+	const { default: net } = await import("node:net");
+	const { mkdirSync } = await import("node:fs");
+	const { frame, FRAME } = await import("../src/host/frames.mjs");
+	// Under a file name other than its ID, which `pd attach` does not take.
+	const { handlers, ctx, seen, file } = start("hosted-s", "renamed");
+	const holder = await spawnLockHolder(statePaths().locks, file, "hosted-s");
+	// A host that says it holds the Session, as a pd host answers its status.
+	mkdirSync(statePaths().runtime, { recursive: true });
+	const socket = join(statePaths().runtime, `h-${holder.pid}.sock`);
+	const host = net.createServer((c) => c.on("data", () => c.end(frame(FRAME.status, { pid: holder.pid, session: { id: "hosted-s" } }))));
+	await new Promise((resolve) => host.listen(socket, resolve));
+	try {
+		await handlers.get("session_start")({ reason: "startup" }, ctx);
+		assert.deepEqual(seen.notices.at(-1), [`Session hosted-s is open in another Pi (PID ${holder.pid}). Run \`pd attach hosted-s\` to use it.`, "error"]);
+	} finally { host.close(); rmSync(socket, { force: true }); await killAndWait(holder); }
+});
+
 test("a Session another Pi holds is named by who holds it, pd's host or a Pi started without pd", async () => {
 	const { SessionOccupiedError } = await import("../src/roots/locks.mjs");
 	assert.equal(new SessionOccupiedError("id:abc", { pid: 42 }, true).message, "Session abc is open in another Pi (PID 42). Run `pd attach abc` to use it.");
@@ -114,4 +132,11 @@ test("input that did not come from the editor is not put back there", () => {
 	assert.deepEqual(input("queued", "extension"), { action: "handled" });
 	assert.deepEqual(seen.editor, []);
 	assert.deepEqual(seen.notices, [["The Session is still starting. Try again shortly.", "info"]]);
+});
+
+test("without the Session's ID, a Session held elsewhere keeps the sentence for a Pi started without pd", async () => {
+	const { SessionOccupiedError } = await import("../src/roots/locks.mjs");
+	const { occupiedBy } = await import("../src/host/client.mjs");
+	const e = new SessionOccupiedError("file:/x/locked.jsonl", { pid: 7 });
+	assert.equal(await occupiedBy(statePaths(), e, undefined), e);
 });

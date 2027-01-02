@@ -105,7 +105,7 @@ export async function runHeadless({ pi, root, paths, args, mode, findRunning, wa
     const file = !running && parsed.session && resolve(parsed.session), id = file && readSessionId(file);
     if (id) {
       if (await request(paths.session(id), { action: 'status' }).then(() => true, () => false)) return warnIgnored(hostArgs), connect(paths, id, handlers, () => true, role);
-      if (isLocked(paths.locks, file, id)) throw await occupiedBy(paths, new SessionOccupiedError(lockKeys(file, id)[1]));
+      if (isLocked(paths.locks, file, id)) throw await occupiedBy(paths, new SessionOccupiedError(lockKeys(file, id)[1]), id);
     }
     if (!running) {
       try { status = await host(hostArgs, process.cwd()); }
